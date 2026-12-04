@@ -1,0 +1,157 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/bricolage-grotesque';
+@import '@fontsource-variable/instrument-sans';
+
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+/* ---------- Tokens ---------- */
+:root {
+  color-scheme: light;
+  --paper: #f1f4f2;       /* mineral paper — app background */
+  --surface: #ffffff;     /* panels */
+  --surface-2: #e6ece9;   /* wells, tracks, hovers */
+  --line: #d5ddda;
+  --ink: #102a26;         /* primary text */
+  --ink-2: #4f625e;       /* secondary text */
+  --ink-3: #7c8c88;
+  --pine: #123f39;        /* brand */
+  --pine-2: #1d5b52;
+  --on-pine: #eef4f1;
+  --brass: #c08a2d;       /* the coin accent, used sparingly */
+  --brass-soft: #f3e6cc;
+  --status-good: #1a7f4b;
+  --status-warn: #b26b00;
+  --status-bad: #c4332f;
+  --status-bad-soft: #fbe5e3;
+  --status-good-soft: #dff1e6;
+
+  --series-1: #257de0; --series-2: #f47230; --series-3: #00b894; --series-4: #f2a600;
+  --series-5: #ee7fac; --series-6: #008a17; --series-7: #6a4ce2; --series-8: #ec4647;
+
+  --shadow: 0 1px 0 rgba(16, 42, 38, 0.04), 0 8px 24px -12px rgba(16, 42, 38, 0.18);
+}
+[data-theme='dark'] {
+  color-scheme: dark;
+  --paper: #0d1715;
+  --surface: #142320;
+  --surface-2: #1c2f2b;
+  --line: #2a403b;
+  --ink: #e8efec;
+  --ink-2: #a3b4af;
+  --ink-3: #74867f;
+  --pine: #7fc4b5;
+  --pine-2: #9fd6c9;
+  --on-pine: #0d1715;
+  --brass: #dcaa4f;
+  --brass-soft: #3a2f1a;
+  --status-good: #3fbf7a;
+  --status-warn: #e3a03a;
+  --status-bad: #f0716b;
+  --status-bad-soft: #3b1f1e;
+  --status-good-soft: #17342a;
+
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05;
+  --series-5: #e24d8b; --series-6: #0aac23; --series-7: #9887ef; --series-8: #eb6263;
+
+  --shadow: 0 1px 0 rgba(0, 0, 0, 0.2), 0 10px 30px -14px rgba(0, 0, 0, 0.6);
+}
+
+@theme {
+  --font-display: 'Bricolage Grotesque Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-sans: 'Instrument Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --color-paper: var(--paper);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-pine: var(--pine);
+  --color-pine-2: var(--pine-2);
+  --color-on-pine: var(--on-pine);
+  --color-brass: var(--brass);
+  --color-brass-soft: var(--brass-soft);
+  --color-good: var(--status-good);
+  --color-warn: var(--status-warn);
+  --color-bad: var(--status-bad);
+  --color-bad-soft: var(--status-bad-soft);
+  --color-good-soft: var(--status-good-soft);
+}
+
+/* ---------- Base ---------- */
+html, body, #root { height: 100%; }
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+h1, h2, h3, .display { font-family: var(--font-display); letter-spacing: -0.02em; }
+.num { font-family: var(--font-display); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+
+:focus-visible { outline: 2px solid var(--brass); outline-offset: 2px; border-radius: 6px; }
+::selection { background: var(--brass-soft); }
+
+/* ---------- Pieces ---------- */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  box-shadow: var(--shadow);
+}
+.well { background: var(--surface-2); border-radius: 12px; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem;
+  height: 40px; padding: 0 16px; border-radius: 999px;
+  font-weight: 600; font-size: 14px; white-space: nowrap;
+  transition: background-color .15s, color .15s, transform .1s, box-shadow .15s;
+  cursor: pointer; user-select: none;
+}
+.btn:active { transform: scale(0.97); }
+.btn:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+.btn-primary { background: var(--pine); color: var(--on-pine); }
+.btn-primary:hover:not(:disabled) { background: var(--pine-2); }
+.btn-ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+.btn-ghost:hover:not(:disabled) { background: var(--surface-2); }
+.btn-brass { background: var(--brass); color: #1b1407; }
+.btn-sm { height: 32px; padding: 0 12px; font-size: 13px; }
+.btn-icon { width: 40px; padding: 0; }
+
+.field {
+  width: 100%; height: 40px; padding: 0 12px; border-radius: 12px;
+  background: var(--surface); color: var(--ink);
+  border: 1px solid var(--line); font: inherit;
+  transition: border-color .15s, box-shadow .15s;
+}
+.field:focus { outline: none; border-color: var(--pine); box-shadow: 0 0 0 3px color-mix(in oklab, var(--pine) 18%, transparent); }
+select.field { appearance: none; padding-right: 32px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%237c8c88' stroke-width='2.5'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 12px center; }
+.label { display: block; font-size: 13px; font-weight: 600; color: var(--ink-2); margin-bottom: 6px; }
+
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px;
+  border-radius: 999px; font-size: 13px; font-weight: 500;
+  background: var(--surface-2); color: var(--ink-2);
+}
+.dot { width: 9px; height: 9px; border-radius: 3px; flex: none; }
+
+.seg { display: inline-flex; padding: 3px; background: var(--surface-2); border-radius: 999px; gap: 2px; }
+.seg button { position: relative; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--ink-2); white-space: nowrap; }
+.seg button[aria-pressed='true'] { color: var(--ink); }
+
+/* Recharts tidy-up */
+.recharts-cartesian-grid line { stroke: var(--line); }
+.recharts-text { fill: var(--ink-3); font-size: 12px; font-family: var(--font-sans); }
+.recharts-surface:focus, .recharts-wrapper:focus, .recharts-sector:focus { outline: none; }
+.recharts-tooltip-cursor { fill: color-mix(in oklab, var(--ink) 6%, transparent); }
+
+.scroll-x { overflow-x: auto; scrollbar-width: none; }
+.scroll-x::-webkit-scrollbar { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}

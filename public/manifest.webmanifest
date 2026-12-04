@@ -1,0 +1,9 @@
+{
+  "name": "Hearth — household finance",
+  "short_name": "Hearth",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f1f4f2",
+  "theme_color": "#123f39",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+}
