@@ -3,17 +3,18 @@ import { Plus, ReceiptText, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { Link } from 'react-router-dom';
-import { LensSwitch, PageHead } from '../components/Layout';
+import { LensSwitch, PageHead, ReadOnlyNote } from '../components/Layout';
 import { TxnForm } from '../components/TxnForm';
 import { Empty, OwnerTag, Panel, Seg, Sheet, useMoney } from '../components/ui';
 import { inMonth, lensFilter } from '../lib/finance';
 import { DIVISIONS, type Division, type Txn } from '../lib/types';
 import { groupBy, sum } from '../lib/util';
-import { useStore } from '../store/store';
+import { usePerms, useStore } from '../store/store';
 
 export default function Activity() {
   const { transactions, month, lens, settings } = useStore();
   const fmt = useMoney();
+  const { canWrite } = usePerms();
   const [q, setQ] = useState('');
   const [div, setDiv] = useState<'all' | Division>('all');
   const [edit, setEdit] = useState<Txn | null>(null);
@@ -34,8 +35,9 @@ export default function Activity() {
   return (
     <>
       <PageHead title="Activity" sub="Every transaction this month. Tap one to recategorise it or change who it belongs to.">
-        <button className="btn btn-primary" onClick={() => setAdding(true)}><Plus size={16} /> Add</button>
+        {canWrite && <button className="btn btn-primary" onClick={() => setAdding(true)}><Plus size={16} /> Add</button>}
       </PageHead>
+      <ReadOnlyNote />
       <div className="mb-4 flex flex-col gap-3">
         <LensSwitch />
         <div className="flex flex-wrap items-center gap-2">
@@ -77,7 +79,7 @@ export default function Activity() {
                       initial={{ opacity: 0 }}
                       animate={{ opacity: 1 }}
                       exit={{ opacity: 0, height: 0 }}
-                      onClick={() => setEdit(t)}
+                      onClick={() => canWrite && setEdit(t)}
                       className="flex w-full items-center gap-3 border-b border-line/60 px-4 py-3 text-left last:border-0 hover:bg-surface-2/60"
                     >
                       <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-surface-2 text-lg">{c?.emoji ?? (t.categoryId === 'settle-up' ? '🤝' : '•')}</span>

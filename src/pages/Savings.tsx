@@ -2,14 +2,14 @@ import { motion } from 'motion/react';
 import { PiggyBank, Plus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { PageHead } from '../components/Layout';
+import { PageHead, ReadOnlyNote } from '../components/Layout';
 import { OwnerSelect } from '../components/TxnForm';
 import { Amount, ChartTip, Empty, Legend, OwnerTag, Panel, Sheet, useMoney } from '../components/ui';
 import { goalBalance, goalPace } from '../lib/finance';
 import { seriesVar } from '../lib/palette';
 import type { Goal } from '../lib/types';
 import { lastMonths, monthLabel, shiftMonth, sum, thisMonth, uid } from '../lib/util';
-import { useStore } from '../store/store';
+import { usePerms, useStore } from '../store/store';
 
 function Ring({ value, color, size = 88 }: { value: number; color: string; size?: number }) {
   const r = size / 2 - 7;
@@ -26,6 +26,7 @@ export default function Savings() {
   const { goals, transactions, settings, upsertGoal, deleteGoal, addTxns } = useStore();
   const fmt = useMoney();
   const { members } = settings;
+  const { canWrite } = usePerms();
   const [edit, setEdit] = useState<Goal | null>(null);
   const [give, setGive] = useState<Goal | null>(null);
 
@@ -50,8 +51,9 @@ export default function Savings() {
   return (
     <>
       <PageHead title="Savings" sub="Your own pots and the ones you’re building together. Moving money into a goal is recorded as a saving, not as spending.">
-        <button className="btn btn-primary" onClick={() => setEdit({ id: '', name: '', owner: 'shared', target: 0, startAmount: 0, emoji: '🎯' })}><Plus size={16} /> New goal</button>
+        {canWrite && <button className="btn btn-primary" onClick={() => setEdit({ id: '', name: '', owner: 'shared', target: 0, startAmount: 0, emoji: '🎯' })}><Plus size={16} /> New goal</button>}
       </PageHead>
+      <ReadOnlyNote />
 
       {!goals.length ? (
         <Panel><Empty icon={<PiggyBank size={22} />} title="No savings goals yet">Create a shared goal like a house deposit, or a personal one like an emergency fund.</Empty></Panel>
@@ -80,7 +82,7 @@ export default function Savings() {
                             <span className="absolute inset-0 grid place-items-center text-2xl">{g.emoji}</span>
                           </div>
                           <div className="min-w-0 flex-1">
-                            <button className="truncate text-left text-lg font-semibold hover:underline" onClick={() => setEdit(g)}>{g.name}</button>
+                            <button className="truncate text-left text-lg font-semibold hover:underline" onClick={() => canWrite && setEdit(g)}>{g.name}</button>
                             <div><Amount value={p.balance} className="text-2xl font-semibold" /> <span className="text-sm text-ink-3">of {fmt(g.target)}</span></div>
                             <div className="text-xs text-ink-2">{Math.round(ratio * 100)}% there</div>
                           </div>
@@ -90,7 +92,7 @@ export default function Savings() {
                           <div className="well p-2.5"><div className="text-xs text-ink-2">On track for</div><div className={`font-semibold ${late ? 'text-warn' : ''}`}>{eta ?? 'Add money to see'}</div></div>
                         </div>
                         {g.deadline && <p className={`mt-2 text-xs ${late ? 'text-warn' : 'text-ink-2'}`}>{late ? `Behind the ${monthLabel(g.deadline, true)} target. ` : `Target: ${monthLabel(g.deadline, true)}. `}{p.remaining > 0 && g.deadline > thisMonth() ? `Needs ${fmt(p.remaining / Math.max(1, monthsBetween(thisMonth(), g.deadline)))}/mo.` : ''}</p>}
-                        <button className="btn btn-ghost btn-sm mt-3 w-full" onClick={() => setGive(g)}><Plus size={14} /> Add money</button>
+                        {canWrite && <button className="btn btn-ghost btn-sm mt-3 w-full" onClick={() => setGive(g)}><Plus size={14} /> Add money</button>}
                       </div>
                     );
                   })}

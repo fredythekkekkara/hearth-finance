@@ -12,7 +12,8 @@ import { applyMapping, guessMapping, readFile, type Grid, type Mapping } from '.
 import type { Kind, Owner, Rule, Txn } from '../lib/types';
 import { merchantKey, uid } from '../lib/util';
 import { seriesVar } from '../lib/palette';
-import { useStore } from '../store/store';
+import { usePerms, useStore } from '../store/store';
+import { Empty } from '../components/ui';
 
 interface Row {
   key: string;
@@ -36,6 +37,7 @@ export default function Import() {
   const { settings, rules, transactions, addTxns, addRules, goals } = useStore();
   const fmt = useMoney();
   const nav = useNavigate();
+  const { canWrite } = usePerms();
   const [step, setStep] = useState(0);
   const [paidBy, setPaidBy] = useState(settings.members[0]?.id ?? '');
   const [file, setFile] = useState<File | null>(null);
@@ -151,6 +153,14 @@ export default function Import() {
 
   const reset = () => { setStep(0); setFile(null); setGrid([]); setRows([]); setSaved(null); setMap(null); };
   const member = settings.members.find((m) => m.id === paidBy);
+
+  if (!canWrite)
+    return (
+      <>
+        <PageHead title="Import a statement" />
+        <Panel><Empty icon={<Upload size={22} />} title="Viewers can’t import statements">Ask an admin or member to import, or ask an admin to change your role on the Family page.</Empty></Panel>
+      </>
+    );
 
   return (
     <>

@@ -4,7 +4,22 @@
 
 ![Overview](docs-screens/desk-overview.png)
 
-A web app for a couple (or a growing family) to run home, car, personal and savings money together, with your own Google Sheet as the database. It is hosted free on GitHub Pages and works on laptops and phones; you can add it to the home screen like an app.
+A web app for a couple or a growing family to run home, car, personal and savings money together, with your own Google Sheet as the database. It is hosted free on GitHub Pages and works on laptops and phones; you can add it to the home screen like an app.
+
+## Family accounts
+
+Everyone has their own account: a **name and a 4–6 digit PIN**. One person creates the family and becomes its **admin**, then adds the others.
+
+| Role | Can |
+|---|---|
+| **Admin** | Everything: add and remove people, change roles, reset PINs, connect the Google Sheet, send invite links. |
+| **Member** | Import statements, add and edit transactions, budgets and goals. Can also change family settings (name, currency, categories, contribution split) when the admin allows it, which is on by default. |
+| **Viewer** | Sees everything and changes nothing. Good for children. |
+
+- **First launch:** *Create a family* (your account, then the family name and currency, then the people, then the split) or *Join my family* (with the admin's invite link).
+- **Sign in:** pick yourself and enter your PIN. Hearth signs out after 15 minutes without use, so a shared device asks again.
+- **Family page:** people and roles, PIN changes and resets, family settings, the invite link, and a "who can do what" table.
+- The family must always keep at least one admin.
 
 ## What it does
 
@@ -16,7 +31,8 @@ A web app for a couple (or a growing family) to run home, car, personal and savi
 | **Budget & forecast** | Monthly budgets per category for the shared pool or one person. Budget vs actual bars are split by who paid, with overspend hatched in red. Also: "who carried the budget" (each person's agreed slice vs what they paid), overspend by who paid, month-end projection, categories heading over budget, and a six-month forecast. |
 | **Fair share** | Agree contribution percentages (or match them to your incomes). See expected vs paid, a settle-up suggestion with a "record payment" button, each month's share of the pool against the agreed line, a running balance, and shared costs by category and payer. |
 | **Savings** | Shared and personal goals with progress rings, pace, an estimated finish date and the deadline gap. Also savings growth over the year and who funded the shared goals. |
-| **Settings** | People (add more as the family grows), currency, theme, custom categories, learned shops, Google Sheet connection, backup and restore. |
+| **Family** | People, roles, PINs, family settings, invite link. |
+| **Settings** | Theme, custom categories, learned shops, Google Sheet connection (admin), backup and restore. |
 
 ## 1. Put it on GitHub Pages
 
@@ -25,16 +41,23 @@ A web app for a couple (or a growing family) to run home, car, personal and savi
 3. In the repo: **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 4. The included workflow (`.github/workflows/deploy.yml`) builds and publishes on every push. Your app will be at `https://<your-user>.github.io/<repo>/`.
 
-## 2. Connect your Google Sheet
+## 2. Connect your Google Sheet (admin, once)
 
 1. Create a blank Google Sheet in your Drive.
 2. **Extensions → Apps Script**. Replace the code with `apps-script/Code.gs`. Save.
-3. Select the `setup` function and press **Run**. Approve the permissions. The execution log prints your **access key**.
+3. Select the `setup` function and press **Run**. Approve the permissions. The execution log prints your **family key**.
 4. **Deploy → New deployment → Web app**: *Execute as: Me*, *Who has access: Anyone*. Copy the `/exec` URL.
-5. In the app: **Settings → Google Sheet** → paste the URL and key → **Connect**.
-6. Press **Copy connect link** and send it privately to your partner. Opening it on their phone or laptop connects that device in one tap.
+5. In Hearth, signed in as the admin: **Settings → Google Sheet** → paste the URL and the family key → **Connect**. Your family and everything on this device are copied into the sheet.
+6. **Copy invite link** (Settings or Family page) and send it privately to each family member. They open it on their phone or laptop, tap their name and enter their PIN.
 
-The sheet gets tabs for Transactions, Budgets, Goals, Rules and Settings, so you can also look at or edit the raw data in Sheets. Changes in the app save to the sheet in the background (queued and retried if you're offline). Opening the app or bringing it back to the foreground pulls the latest from the sheet.
+The sheet gets tabs for **Accounts**, Transactions, Budgets, Goals, Rules and Settings. Changes save in the background (queued and retried when offline), and opening the app pulls the latest data.
+
+**How it's protected**
+- The family key only lets a device reach the sheet. Every read and write also needs a session, and only a correct PIN gives one.
+- PINs are stored in the sheet as salted SHA-256 hashes, checked by the script, and never sent back to any device.
+- 5 wrong PINs lock that account for 15 minutes.
+- Roles are enforced by the script itself, not just hidden in the app.
+- Forgotten admin PIN: in the Apps Script editor, run `resetPinByName("Your name", "1234")`. To end every session, run `signEveryoneOut`.
 
 > If you change `Code.gs` later, use **Deploy → Manage deployments → Edit → New version** so the URL stays the same.
 
@@ -47,7 +70,7 @@ npm run dev
 
 ## Notes
 
-- **Security:** the sheet stays private in your Drive. The Apps Script URL answers only requests carrying your access key. Anyone with the key can read and write your data, so share it only with your partner.
+- **Security:** the sheet stays private in your Drive. A sheet-less family on a single device keeps PIN hashes in that browser's storage; a 4-digit PIN guards against casual access, not against someone with the device and developer tools.
 - **PDF statements:** text PDFs are parsed line by line (date + amount). Scanned or image PDFs can't be read; use the bank's CSV/Excel export when you can, since it's the most reliable.
 - **Saving vs spending:** moving money to a savings goal is a *saving*, not an expense, so it doesn't inflate spending. If you add a contribution by hand and it also appears on a statement, leave the statement line out.
 - Built with Vite, React, TypeScript, Tailwind CSS v4, Motion, Recharts, Zustand, PapaParse, SheetJS and pdf.js.

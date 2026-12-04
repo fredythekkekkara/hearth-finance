@@ -43,8 +43,8 @@ export function defaultSettings(): Settings {
     currency: 'EUR',
     locale,
     members: [
-      { id: 'm1', name: 'Partner A', share: 50, slot: 0 },
-      { id: 'm2', name: 'Partner B', share: 50, slot: 1 },
+      { id: 'm1', name: 'Partner A', share: 50, slot: 0, role: 'admin', canManage: true },
+      { id: 'm2', name: 'Partner B', share: 50, slot: 1, role: 'member', canManage: true },
     ],
     categories: DEFAULT_CATEGORIES,
     monthStartDay: 1,

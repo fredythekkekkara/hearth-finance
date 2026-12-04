@@ -5,6 +5,15 @@ export type Owner = 'shared' | MemberId;
 export type Division = 'home' | 'auto' | 'personal' | 'savings' | 'income';
 export type Kind = 'expense' | 'income' | 'saving' | 'transfer';
 
+/**
+ * Account hierarchy:
+ *  admin  – everything, including adding people, roles, PIN resets and the Google Sheet connection
+ *  member – adds and edits money; changes family settings when canManage is on
+ *  viewer – read-only (e.g. children, or an accountant)
+ */
+export type Role = 'admin' | 'member' | 'viewer';
+
+/** A person in the family. Each person is also an account that signs in with a PIN. */
 export interface Member {
   id: MemberId;
   name: string;
@@ -12,6 +21,13 @@ export interface Member {
   share: number;
   /** Categorical palette slot (0-based), fixed per person so colour follows the person. */
   slot: number;
+  role: Role;
+  /** Members only: may change family settings (name, currency, categories, contribution split). */
+  canManage?: boolean;
+  /** Local-only mode keeps a salted PIN hash on the device. With a sheet, hashes live only in the sheet. */
+  pinHash?: string;
+  salt?: string;
+  createdAt?: string;
 }
 
 export interface Category {
@@ -74,7 +90,14 @@ export interface Settings {
 
 export interface Connection {
   url: string;
+  /** The family key: lets a device reach the sheet. Each person still needs their PIN. */
   token: string;
+}
+
+export interface Session {
+  accountId: string;
+  /** Server session token (only when connected to a sheet). */
+  token?: string;
 }
 
 export const DIVISIONS: { id: Division; name: string; slot: number; blurb: string }[] = [

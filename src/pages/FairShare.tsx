@@ -1,19 +1,21 @@
 import { motion } from 'motion/react';
 import { ArrowRight, Handshake, Wand2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Bar as RBar, BarChart, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHead } from '../components/Layout';
 import { Amount, ChartTip, Legend, Panel, useMoney } from '../components/ui';
 import { fairShare, inMonth, isSharedOutflow, SETTLE, sharesFromIncome } from '../lib/finance';
 import { seriesVar } from '../lib/palette';
 import { daysInMonth, lastMonths, monthLabel, sum, thisMonth, uid } from '../lib/util';
-import { useStore } from '../store/store';
+import { usePerms, useStore } from '../store/store';
 
 export default function FairShare() {
-  const { transactions, settings, month, updateSettings, addTxns } = useStore();
+  const { transactions, settings, month, setShares: saveShares, addTxns } = useStore();
+  const { canManage, canWrite } = usePerms();
   const fmt = useMoney();
   const { members, categories } = settings;
   const [shares, setShares] = useState(members.map((m) => m.share));
+  useEffect(() => setShares(members.map((m) => m.share)), [members]);
   const dirty = shares.some((s, i) => s !== members[i].share);
   const valid = sum(shares, (s) => s) === 100;
 
@@ -78,11 +80,11 @@ export default function FairShare() {
                 <div className="mb-2 flex items-center justify-between">
                   <span className="flex items-center gap-2 font-semibold"><span className="dot" style={{ background: seriesVar(m.slot) }} />{m.name}</span>
                   <span className="flex items-center gap-1">
-                    <input type="number" className="field num !h-9 !w-20 text-right" min={0} max={100} value={shares[i]} onChange={(e) => setShare(i, Number(e.target.value))} aria-label={`${m.name} share`} />
+                    <input type="number" className="field num !h-9 !w-20 text-right" min={0} max={100} value={shares[i]} onChange={(e) => setShare(i, Number(e.target.value))} aria-label={`${m.name} share`} disabled={!canManage} />
                     <span className="text-ink-2">%</span>
                   </span>
                 </div>
-                <input type="range" min={0} max={100} value={shares[i]} onChange={(e) => setShare(i, Number(e.target.value))} className="w-full" style={{ accentColor: `var(--series-${m.slot + 1})` }} aria-label={`${m.name} share slider`} />
+                <input type="range" min={0} max={100} value={shares[i]} onChange={(e) => setShare(i, Number(e.target.value))} className="w-full" style={{ accentColor: `var(--series-${m.slot + 1})` }} aria-label={`${m.name} share slider`} disabled={!canManage} />
               </div>
             ))}
             <div className="flex h-4 overflow-hidden rounded-full">
@@ -92,9 +94,15 @@ export default function FairShare() {
             </div>
             {!valid && <p className="text-sm text-bad">The shares add up to {sum(shares, (s) => s)}%. They need to make 100%.</p>}
             <div className="flex flex-wrap gap-2">
-              <button className="btn btn-ghost btn-sm" onClick={fromIncome}><Wand2 size={14} /> Match our incomes</button>
-              <button className="btn btn-ghost btn-sm" onClick={() => setShares(members.map((_, i) => Math.floor(100 / members.length) + (i === 0 ? 100 % members.length : 0)))}>Split evenly</button>
-              <button className="btn btn-primary btn-sm ml-auto" disabled={!dirty || !valid} onClick={() => updateSettings({ members: members.map((m, i) => ({ ...m, share: shares[i] })) })}>Save agreement</button>
+              {canManage ? (
+                <>
+                  <button className="btn btn-ghost btn-sm" onClick={fromIncome}><Wand2 size={14} /> Match our incomes</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => { const payers = members.filter((m) => m.role !== 'viewer'); setShares(members.map((m) => { const j = payers.indexOf(m); return j < 0 ? 0 : Math.floor(100 / payers.length) + (j === 0 ? 100 % payers.length : 0); })); }}>Split evenly</button>
+                  <button className="btn btn-primary btn-sm ml-auto" disabled={!dirty || !valid} onClick={() => saveShares(Object.fromEntries(members.map((m, i) => [m.id, shares[i]])))}>Save agreement</button>
+                </>
+              ) : (
+                <p className="text-sm text-ink-2">Only people allowed to manage the family can change the split.</p>
+              )}
             </div>
             <p className="text-xs text-ink-2">“Match our incomes” sets each share to that person’s part of the last three months’ income, so higher earners carry more.</p>
           </div>
@@ -134,7 +142,7 @@ export default function FairShare() {
                     {members.find((m) => m.id === s.from)?.name} <ArrowRight size={18} /> {members.find((m) => m.id === s.to)?.name}
                     <Amount value={s.amount} className="ml-1 text-brass" />
                   </div>
-                  <button className="btn btn-brass btn-sm" onClick={() => settleUp(s.from, s.to, s.amount)}>Record payment</button>
+                  {canWrite && <button className="btn btn-brass btn-sm" onClick={() => settleUp(s.from, s.to, s.amount)}>Record payment</button>}
                 </div>
               ))
             ) : (

@@ -1,5 +1,8 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { ChevronLeft, ChevronRight, Cloud, CloudOff, LayoutDashboard, Loader2, PiggyBank, ReceiptText, Scale, Settings as Cog, Target, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Cloud, CloudOff, LayoutDashboard, Loader2, LogOut, PiggyBank, ReceiptText, Scale, Settings as Cog, Target, Upload, Users } from 'lucide-react';
+import { Avatar } from './Avatar';
+import { roleName } from '../lib/auth';
+import { usePerms } from '../store/store';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import clsx from 'clsx';
 import { useStore } from '../store/store';
@@ -68,7 +71,7 @@ export default function Layout() {
           </div>
         </div>
         <nav className="flex flex-col gap-1">
-          {[...NAV, { to: '/settings', label: 'Settings', icon: Cog }].map((n) => (
+          {[...NAV, { to: '/family', label: 'Family', icon: Users }, { to: '/settings', label: 'Settings', icon: Cog }].map((n) => (
             <NavLink key={n.to} to={n.to} end={n.to === '/'} className="relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-[14px] font-medium">
               {({ isActive }) => (
                 <>
@@ -81,7 +84,7 @@ export default function Layout() {
             </NavLink>
           ))}
         </nav>
-        <p className="mt-auto px-2 text-xs leading-relaxed opacity-60">Your numbers live in your own Google Sheet. Nothing is stored anywhere else.</p>
+        <MeCard />
       </aside>
 
       <div className="min-w-0 pb-24 lg:pb-10">
@@ -97,6 +100,7 @@ export default function Layout() {
               <NavLink to="/settings" className="btn btn-ghost btn-icon btn-sm lg:hidden" aria-label="Settings">
                 <Cog size={16} />
               </NavLink>
+              <MeButton />
             </div>
           </div>
         </header>
@@ -155,4 +159,41 @@ export function LensSwitch() {
       </div>
     </div>
   );
+}
+
+function MeCard() {
+  const { me } = usePerms();
+  const signOut = useStore((s) => s.signOut);
+  if (!me) return null;
+  return (
+    <div className="mt-auto flex items-center gap-3 rounded-2xl bg-white/8 p-3 dark:bg-surface-2">
+      <NavLink to="/family" className="flex min-w-0 flex-1 items-center gap-3" title="Family">
+        <Avatar name={me.name} slot={me.slot} size={36} />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold">{me.name}</span>
+          <span className="block text-xs opacity-70">{roleName(me.role)}</span>
+        </span>
+      </NavLink>
+      <button onClick={signOut} className="grid h-8 w-8 place-items-center rounded-full opacity-70 hover:bg-white/10 hover:opacity-100" aria-label="Sign out" title="Sign out">
+        <LogOut size={16} />
+      </button>
+    </div>
+  );
+}
+
+function MeButton() {
+  const { me } = usePerms();
+  if (!me) return null;
+  return (
+    <NavLink to="/family" className="lg:hidden" aria-label={`Family — signed in as ${me.name}`}>
+      <Avatar name={me.name} slot={me.slot} size={32} />
+    </NavLink>
+  );
+}
+
+/** Shown on pages a viewer can look at but not change. */
+export function ReadOnlyNote() {
+  const { canWrite } = usePerms();
+  if (canWrite) return null;
+  return <p className="mb-4 rounded-xl bg-surface-2 px-3 py-2 text-sm text-ink-2">You’re a viewer, so you can see everything here but not change it.</p>;
 }

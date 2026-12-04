@@ -1,28 +1,47 @@
 /**
- * Hearth — Google Sheets backend.
+ * Hearth — Google Sheets backend with family accounts.
  *
- * Setup (once):
+ * Setup (once, by the family admin):
  *  1. Create a Google Sheet (e.g. "Hearth finance") in your Drive.
  *  2. Extensions → Apps Script. Replace the code with this file. Save.
- *  3. Run the `setup` function once (Run ▶). Approve the permissions prompt.
- *     It creates the tabs and prints your access key in the execution log.
+ *  3. Run the `setup` function once (Run ▶) and approve the permissions prompt.
+ *     It creates the tabs and prints your FAMILY KEY in the execution log.
  *  4. Deploy → New deployment → type "Web app".
- *       Execute as: Me
- *       Who has access: Anyone
+ *       Execute as: Me          Who has access: Anyone
  *     Copy the Web app URL (ends in /exec).
- *  5. In the Hearth app → Settings → Google Sheet, paste the URL and the access key.
+ *  5. In Hearth (signed in as the admin) → Settings → Google Sheet, paste the URL
+ *     and the family key, then Connect. Your family and data are copied into the sheet.
+ *  6. Copy the invite link and send it to your family. Each person signs in with their own PIN.
  *
- * The sheet stays private in your Drive. The web app only answers requests that
- * carry the access key, so keep the key to yourselves.
+ * Security model
+ *  - The family key lets a device reach this script. It is not enough on its own:
+ *    every read and write also needs a session, which only a correct PIN gives.
+ *  - PINs are stored as salted SHA-256 hashes and are never sent back to any device.
+ *  - 5 wrong PINs lock that account for 15 minutes.
+ *  - Roles are enforced here, not only in the app:
+ *      admin  – everything, including people, roles and PIN resets
+ *      member – money data; family settings when canManage is on (the default)
+ *      viewer – read-only
+ *
+ * Updating this script later: Deploy → Manage deployments → ✏️ Edit → Version: New version → Deploy.
+ * The URL stays the same.
  */
 
 var TABLES = {
+  Accounts: ['id', 'name', 'role', 'canManage', 'share', 'slot', 'pinHash', 'salt', 'createdAt'],
   Transactions: ['id', 'date', 'description', 'amount', 'kind', 'categoryId', 'paidBy', 'owner', 'goalId', 'notes', 'source', 'batch', 'createdAt'],
   Budgets: ['id', 'categoryId', 'owner', 'amount'],
   Goals: ['id', 'name', 'owner', 'target', 'startAmount', 'deadline', 'emoji'],
   Rules: ['id', 'match', 'categoryId', 'owner', 'kind'],
 };
-var NUMERIC = { amount: true, target: true, startAmount: true };
+var MONEY_TABLES = { Transactions: true, Budgets: true, Goals: true, Rules: true };
+var NUMERIC = { amount: true, target: true, startAmount: true, share: true, slot: true };
+var SECRET = { pinHash: true, salt: true };
+var SESSION_DAYS = 30;
+var MAX_FAILS = 5;
+var LOCK_MINUTES = 15;
+
+/* ------------------------------------------------------------------ setup */
 
 function setup() {
   var ss = SpreadsheetApp.getActive();
@@ -30,14 +49,34 @@ function setup() {
   var s = ss.getSheetByName('Settings') || ss.insertSheet('Settings');
   if (s.getLastRow() === 0) s.appendRow(['key', 'value']);
   var props = PropertiesService.getScriptProperties();
-  var key = props.getProperty('ACCESS_KEY');
-  if (!key) {
-    key = Utilities.getUuid().replace(/-/g, '').slice(0, 24);
-    props.setProperty('ACCESS_KEY', key);
-  }
-  Logger.log('Your access key: ' + key);
+  var key = props.getProperty('FAMILY_KEY') || props.getProperty('ACCESS_KEY');
+  if (!key) key = Utilities.getUuid().replace(/-/g, '').slice(0, 24);
+  props.setProperty('FAMILY_KEY', key);
+  Logger.log('Your family key: ' + key);
   return key;
 }
+
+/** Emergency only: clears every session and lockout (everyone signs in again). */
+function signEveryoneOut() {
+  var props = PropertiesService.getScriptProperties();
+  var all = props.getProperties();
+  Object.keys(all).forEach(function (k) { if (k.indexOf('sess:') === 0 || k.indexOf('fail:') === 0) props.deleteProperty(k); });
+}
+
+/** Emergency only: set a new PIN for an account by name, from the script editor. */
+function resetPinByName(name, pin) {
+  var ss = SpreadsheetApp.getActive();
+  var rows = readTable_(ss, 'Accounts', true);
+  var acc = rows.filter(function (r) { return r.name === name; })[0];
+  if (!acc) throw new Error('No account called ' + name);
+  var salt = Utilities.getUuid().replace(/-/g, '').slice(0, 24);
+  acc.salt = salt;
+  acc.pinHash = hash_(String(pin), salt);
+  upsert_(ss, 'Accounts', [acc]);
+  PropertiesService.getScriptProperties().deleteProperty('fail:' + acc.id);
+}
+
+/* ------------------------------------------------------------------ helpers */
 
 function sheet_(ss, name) {
   var sh = ss.getSheetByName(name);
@@ -54,12 +93,14 @@ function json_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
 }
 
-function authorised_(token) {
-  var key = PropertiesService.getScriptProperties().getProperty('ACCESS_KEY');
-  return key && token === key;
+function fail_(msg) { throw { userMessage: msg }; }
+
+function hash_(pin, salt) {
+  var bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + ':' + pin, Utilities.Charset.UTF_8);
+  return bytes.map(function (b) { var v = (b < 0 ? b + 256 : b).toString(16); return v.length === 1 ? '0' + v : v; }).join('');
 }
 
-function readTable_(ss, name) {
+function readTable_(ss, name, withSecrets) {
   var sh = sheet_(ss, name);
   var values = sh.getDataRange().getValues();
   var head = values.shift();
@@ -67,9 +108,11 @@ function readTable_(ss, name) {
     var o = {};
     head.forEach(function (h, i) {
       var v = r[i];
+      if (!withSecrets && SECRET[h]) return;
       if (v instanceof Date) v = Utilities.formatDate(v, 'UTC', 'yyyy-MM-dd');
       if (v === '') return;
-      o[h] = NUMERIC[h] ? Number(v) : String(v);
+      if (h === 'canManage') o[h] = v === true || v === 'true' || v === 'TRUE';
+      else o[h] = NUMERIC[h] ? Number(v) : String(v);
     });
     return o;
   });
@@ -84,39 +127,13 @@ function readSettings_(ss) {
   return out;
 }
 
-function doGet(e) {
-  if (!authorised_(e.parameter.token)) return json_({ ok: false, error: 'Access key not recognised' });
-  var ss = SpreadsheetApp.getActive();
-  return json_({
-    ok: true,
-    data: {
-      transactions: readTable_(ss, 'Transactions'),
-      budgets: readTable_(ss, 'Budgets'),
-      goals: readTable_(ss, 'Goals'),
-      rules: readTable_(ss, 'Rules'),
-      settings: readSettings_(ss),
-    },
-  });
-}
-
-/** Body (sent as text/plain to avoid a CORS preflight):
- *  { token, ops: [ {op:'upsert', table, rows:[...]}, {op:'delete', table, ids:[...]}, {op:'settings', value:{...}} ] } */
-function doPost(e) {
-  var body = JSON.parse(e.postData.contents);
-  if (!authorised_(body.token)) return json_({ ok: false, error: 'Access key not recognised' });
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    var ss = SpreadsheetApp.getActive();
-    (body.ops || []).forEach(function (op) {
-      if (op.op === 'upsert') upsert_(ss, op.table, op.rows);
-      else if (op.op === 'delete') remove_(ss, op.table, op.ids);
-      else if (op.op === 'settings') writeSettings_(ss, op.value);
-    });
-    return json_({ ok: true });
-  } finally {
-    lock.releaseLock();
-  }
+function writeSettings_(ss, value) {
+  var sh = ss.getSheetByName('Settings') || ss.insertSheet('Settings');
+  var current = readSettings_(ss) || {};
+  Object.keys(value).forEach(function (k) { if (k !== 'members' && k !== 'onboarded') current[k] = value[k]; });
+  sh.clear();
+  sh.appendRow(['key', 'value']);
+  Object.keys(current).forEach(function (k) { sh.appendRow([k, JSON.stringify(current[k])]); });
 }
 
 function upsert_(ss, name, rows) {
@@ -134,10 +151,9 @@ function upsert_(ss, name, rows) {
   });
   if (append.length) {
     var start = sh.getLastRow() + 1;
-    sh.getRange(start, 1, append.length, head.length).setValues(append);
-    // keep dates as plain text so they round-trip exactly
     var d = head.indexOf('date');
     if (d >= 0) sh.getRange(start, d + 1, append.length, 1).setNumberFormat('@');
+    sh.getRange(start, 1, append.length, head.length).setValues(append);
   }
 }
 
@@ -151,9 +167,181 @@ function remove_(ss, name, ids) {
   for (var i = col.length - 1; i >= 0; i--) if (want[String(col[i][0])]) sh.deleteRow(i + 2);
 }
 
-function writeSettings_(ss, value) {
-  var sh = ss.getSheetByName('Settings') || ss.insertSheet('Settings');
-  sh.clear();
-  sh.appendRow(['key', 'value']);
-  Object.keys(value).forEach(function (k) { sh.appendRow([k, JSON.stringify(value[k])]); });
+/* ------------------------------------------------------------------ sessions */
+
+function newSession_(accountId) {
+  var props = PropertiesService.getScriptProperties();
+  var token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
+  props.setProperty('sess:' + token, JSON.stringify({ a: accountId, exp: Date.now() + SESSION_DAYS * 864e5 }));
+  // tidy expired sessions
+  var all = props.getProperties();
+  Object.keys(all).forEach(function (k) {
+    if (k.indexOf('sess:') !== 0) return;
+    try { if (JSON.parse(all[k]).exp < Date.now()) props.deleteProperty(k); } catch (e) { props.deleteProperty(k); }
+  });
+  return token;
+}
+
+function me_(ss, token) {
+  if (!token) fail_('Please sign in again.');
+  var raw = PropertiesService.getScriptProperties().getProperty('sess:' + token);
+  if (!raw) fail_('Your session has ended. Please sign in again.');
+  var s = JSON.parse(raw);
+  if (s.exp < Date.now()) fail_('Your session has ended. Please sign in again.');
+  var acc = readTable_(ss, 'Accounts', false).filter(function (a) { return a.id === s.a; })[0];
+  if (!acc) fail_('This account no longer exists.');
+  return acc;
+}
+
+var canManage_ = function (me) { return me.role === 'admin' || (me.role === 'member' && me.canManage !== false); };
+
+/* ------------------------------------------------------------------ entry points */
+
+function doGet() {
+  return json_({ ok: true, app: 'hearth', note: 'POST only' });
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse(e.postData.contents);
+    var key = PropertiesService.getScriptProperties().getProperty('FAMILY_KEY') || PropertiesService.getScriptProperties().getProperty('ACCESS_KEY');
+    if (!key || body.key !== key) fail_('Family key not recognised. Check the link or key.');
+    var ss = SpreadsheetApp.getActive();
+    var lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      return json_(route_(ss, body));
+    } finally {
+      lock.releaseLock();
+    }
+  } catch (err) {
+    return json_({ ok: false, error: err && err.userMessage ? err.userMessage : 'The sheet could not do that: ' + err });
+  }
+}
+
+function route_(ss, b) {
+  var accounts = readTable_(ss, 'Accounts', false);
+  var settings = readSettings_(ss) || {};
+
+  if (b.action === 'accounts') {
+    return {
+      ok: true,
+      familyName: settings.householdName || '',
+      accounts: accounts.map(function (a) { return { id: a.id, name: a.name, role: a.role, slot: a.slot }; }),
+    };
+  }
+
+  if (b.action === 'bootstrap') {
+    if (accounts.length) fail_('This sheet already has a family. Sign in to it instead.');
+    var d = b.data || {};
+    var admins = (d.accounts || []).filter(function (a) { return a.role === 'admin' && a.pinHash; });
+    if (!admins.length) fail_('A family needs at least one admin with a PIN.');
+    upsert_(ss, 'Accounts', d.accounts);
+    if (d.settings) writeSettings_(ss, d.settings);
+    ['Transactions', 'Budgets', 'Goals', 'Rules'].forEach(function (t) { upsert_(ss, t, d[t] || []); });
+    var who = d.accounts.filter(function (a) { return a.id === b.accountId; })[0] || admins[0];
+    return { ok: true, token: newSession_(who.id) };
+  }
+
+  if (b.action === 'login') {
+    var full = readTable_(ss, 'Accounts', true).filter(function (a) { return a.id === b.accountId; })[0];
+    if (!full) fail_('That person is not in this family.');
+    var props = PropertiesService.getScriptProperties();
+    var f = JSON.parse(props.getProperty('fail:' + full.id) || '{"n":0,"until":0}');
+    if (f.until > Date.now()) fail_('Too many wrong PINs. Try again in ' + Math.ceil((f.until - Date.now()) / 60000) + ' min.');
+    if (!full.pinHash || hash_(String(b.pin), full.salt) !== full.pinHash) {
+      f.n += 1;
+      if (f.n >= MAX_FAILS) { f = { n: 0, until: Date.now() + LOCK_MINUTES * 60000 }; }
+      props.setProperty('fail:' + full.id, JSON.stringify(f));
+      fail_(f.until > Date.now() ? 'Too many wrong PINs. Locked for ' + LOCK_MINUTES + ' minutes.' : 'Wrong PIN. ' + (MAX_FAILS - f.n) + ' tries left.');
+    }
+    props.deleteProperty('fail:' + full.id);
+    return { ok: true, token: newSession_(full.id) };
+  }
+
+  var me = me_(ss, b.session);
+
+  if (b.action === 'logout') {
+    PropertiesService.getScriptProperties().deleteProperty('sess:' + b.session);
+    return { ok: true };
+  }
+
+  if (b.action === 'pull') {
+    return {
+      ok: true,
+      me: me.id,
+      data: {
+        accounts: accounts,
+        transactions: readTable_(ss, 'Transactions'),
+        budgets: readTable_(ss, 'Budgets'),
+        goals: readTable_(ss, 'Goals'),
+        rules: readTable_(ss, 'Rules'),
+        settings: settings,
+      },
+    };
+  }
+
+  if (b.action === 'push') {
+    (b.ops || []).forEach(function (op) { apply_(ss, me, op); });
+    return { ok: true };
+  }
+
+  fail_('Unknown request.');
+}
+
+function apply_(ss, me, op) {
+  if (op.op === 'settings') {
+    if (!canManage_(me)) fail_('Only people allowed to manage the family can change family settings.');
+    writeSettings_(ss, op.value || {});
+    return;
+  }
+  if (MONEY_TABLES[op.table]) {
+    if (me.role === 'viewer') fail_('Viewers can look but not change anything.');
+    if (op.op === 'upsert') upsert_(ss, op.table, op.rows);
+    else if (op.op === 'delete') remove_(ss, op.table, op.ids);
+    return;
+  }
+  if (op.table === 'Accounts') return accounts_(ss, me, op);
+  fail_('Unknown change.');
+}
+
+/** People and roles: the hierarchy lives here. */
+function accounts_(ss, me, op) {
+  var all = readTable_(ss, 'Accounts', true);
+  var byId = {};
+  all.forEach(function (a) { byId[a.id] = a; });
+  var adminsLeft = function (list) { return list.filter(function (a) { return a.role === 'admin'; }).length; };
+
+  if (op.op === 'delete') {
+    if (me.role !== 'admin') fail_('Only an admin can remove people.');
+    var after = all.filter(function (a) { return op.ids.indexOf(a.id) < 0; });
+    if (!adminsLeft(after)) fail_('The family must keep at least one admin.');
+    remove_(ss, 'Accounts', op.ids);
+    return;
+  }
+
+  var out = [];
+  (op.rows || []).forEach(function (row) {
+    var cur = byId[row.id];
+    var next;
+    if (me.role === 'admin') {
+      if (!cur && !row.pinHash) fail_('A new person needs a PIN.');
+      next = Object.assign({}, cur || {}, row);
+      if (!row.pinHash && cur) { next.pinHash = cur.pinHash; next.salt = cur.salt; }
+    } else {
+      if (!cur) fail_('Only an admin can add people.');
+      next = Object.assign({}, cur);
+      if (row.id === me.id) {
+        if (row.name) next.name = row.name;
+        if (row.pinHash && row.salt) { next.pinHash = row.pinHash; next.salt = row.salt; }
+      }
+      if (canManage_(me) && row.share !== undefined) next.share = row.share;
+      if (row.role && row.role !== cur.role) fail_('Only an admin can change roles.');
+      if (row.canManage !== undefined && row.canManage !== cur.canManage) fail_('Only an admin can change who manages the family.');
+    }
+    byId[row.id] = next;
+    out.push(next);
+  });
+  if (!adminsLeft(Object.keys(byId).map(function (k) { return byId[k]; }))) fail_('The family must keep at least one admin.');
+  upsert_(ss, 'Accounts', out);
 }

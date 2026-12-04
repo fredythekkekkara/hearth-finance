@@ -9,19 +9,20 @@ import { budgetLines, burnDown, forecast, history, inMonth, unbudgeted, type Bud
 import { seriesVar } from '../lib/palette';
 import { DIVISIONS, type Budget as B } from '../lib/types';
 import { lastMonths, monthLabel, shiftMonth, sum, thisMonth, uid } from '../lib/util';
-import { useStore } from '../store/store';
+import { usePerms, useStore } from '../store/store';
 
 export default function Budget() {
   const [tab, setTab] = useState<'compare' | 'forecast' | 'plan'>('compare');
   const budgets = useStore((s) => s.budgets);
+  const { canWrite } = usePerms();
   return (
     <>
       <PageHead title="Budget & forecast" sub="Set a monthly amount per category, for the shared pool or for one person. Shared amounts are split by your agreed percentages.">
-        <Seg value={tab} onChange={setTab} options={[{ value: 'compare', label: 'Budget vs actual' }, { value: 'forecast', label: 'Forecast' }, { value: 'plan', label: 'Edit budget' }]} />
+        <Seg value={tab} onChange={setTab} options={[{ value: 'compare', label: 'Budget vs actual' }, { value: 'forecast', label: 'Forecast' }, ...(canWrite ? [{ value: 'plan' as const, label: 'Edit budget' }] : [])]} />
       </PageHead>
       {!budgets.length && tab !== 'plan' ? (
         <Panel>
-          <Empty icon={<Target size={22} />} title="No budget yet" action={<button className="btn btn-primary" onClick={() => setTab('plan')}>Create a budget</button>}>
+          <Empty icon={<Target size={22} />} title="No budget yet" action={canWrite ? <button className="btn btn-primary" onClick={() => setTab('plan')}>Create a budget</button> : undefined}>
             Start from your last three months of spending, then adjust.
           </Empty>
         </Panel>
