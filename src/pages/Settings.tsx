@@ -2,6 +2,7 @@ import { Check, Copy, Download, Link2, Moon, Plus, Sun, SunMoon, Trash2, Upload,
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { PageHead } from '../components/Layout';
+import { AiSettings } from '../components/AiSettings';
 import { Panel, Seg } from '../components/ui';
 import { inviteLink } from '../lib/api';
 import { demoData } from '../lib/demo';
@@ -111,6 +112,8 @@ export default function Settings() {
             </div>
           )}
         </Panel>
+
+        <AiSettings />
 
         <Panel title="Categories" sub={canManage ? 'Add your own; they appear in every category picker.' : 'Only people who manage the family can add categories.'}>
           {canManage && (

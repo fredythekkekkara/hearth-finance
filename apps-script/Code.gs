@@ -40,6 +40,11 @@ var SECRET = { pinHash: true, salt: true };
 var SESSION_DAYS = 30;
 var MAX_FAILS = 5;
 var LOCK_MINUTES = 15;
+/** Deleting more than this many rows at once needs a fresh PIN confirmation. */
+var BULK_DELETE = 20;
+/** Claude categorising: the model and settings are fixed here, so the stored key can't be used for anything else. */
+var AI_MODEL = 'claude-haiku-5-5';
+var AI_DAILY_LIMIT = 200; // requests per day for the whole family
 
 /* ------------------------------------------------------------------ setup */
 
@@ -166,8 +171,13 @@ function remove_(ss, name, ids) {
   if (sh.getLastRow() < 2) return;
   var want = {};
   ids.forEach(function (id) { want[id] = true; });
-  var col = sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues();
-  for (var i = col.length - 1; i >= 0; i--) if (want[String(col[i][0])]) sh.deleteRow(i + 2);
+  var width = TABLES[name].length;
+  var rows = sh.getRange(2, 1, sh.getLastRow() - 1, width).getValues();
+  var keep = rows.filter(function (r) { return !want[String(r[0])]; });
+  if (keep.length === rows.length) return;
+  // Rewrite the table in one go: far faster than deleting rows one by one.
+  sh.getRange(2, 1, rows.length, width).clearContent();
+  if (keep.length) sh.getRange(2, 1, keep.length, width).setValues(keep);
 }
 
 /* ------------------------------------------------------------------ sessions */
@@ -194,6 +204,30 @@ function me_(ss, token) {
   var acc = readTable_(ss, 'Accounts', false).filter(function (a) { return a.id === s.a; })[0];
   if (!acc) fail_('This account no longer exists.');
   return acc;
+}
+
+function checkPin_(ss, accountId, pin) {
+  var full = readTable_(ss, 'Accounts', true).filter(function (a) { return a.id === accountId; })[0];
+  if (!full) fail_('That person is not in this family.');
+  var props = PropertiesService.getScriptProperties();
+  var f = JSON.parse(props.getProperty('fail:' + full.id) || '{"n":0,"until":0}');
+  if (f.until > Date.now()) fail_('Too many wrong PINs. Try again in ' + Math.ceil((f.until - Date.now()) / 60000) + ' min.');
+  if (!full.pinHash || hash_(String(pin), full.salt) !== full.pinHash) {
+    f.n += 1;
+    if (f.n >= MAX_FAILS) { f = { n: 0, until: Date.now() + LOCK_MINUTES * 60000 }; }
+    props.setProperty('fail:' + full.id, JSON.stringify(f));
+    fail_(f.until > Date.now() ? 'Too many wrong PINs. Locked for ' + LOCK_MINUTES + ' minutes.' : 'Wrong PIN. ' + (MAX_FAILS - f.n) + ' tries left.');
+  }
+  props.deleteProperty('fail:' + full.id);
+}
+
+function useConfirm_(me, token) {
+  var props = PropertiesService.getScriptProperties();
+  var raw = token && props.getProperty('conf:' + token);
+  if (!raw) fail_('Deleting this many needs your PIN. Try again and enter your PIN.');
+  props.deleteProperty('conf:' + token);
+  var c = JSON.parse(raw);
+  if (c.a !== me.id || c.exp < Date.now()) fail_('Your PIN confirmation has expired. Try again.');
 }
 
 var canManage_ = function (me) { return me.role === 'admin' || (me.role === 'member' && me.canManage !== false); };
@@ -247,22 +281,37 @@ function route_(ss, b) {
   }
 
   if (b.action === 'login') {
-    var full = readTable_(ss, 'Accounts', true).filter(function (a) { return a.id === b.accountId; })[0];
-    if (!full) fail_('That person is not in this family.');
-    var props = PropertiesService.getScriptProperties();
-    var f = JSON.parse(props.getProperty('fail:' + full.id) || '{"n":0,"until":0}');
-    if (f.until > Date.now()) fail_('Too many wrong PINs. Try again in ' + Math.ceil((f.until - Date.now()) / 60000) + ' min.');
-    if (!full.pinHash || hash_(String(b.pin), full.salt) !== full.pinHash) {
-      f.n += 1;
-      if (f.n >= MAX_FAILS) { f = { n: 0, until: Date.now() + LOCK_MINUTES * 60000 }; }
-      props.setProperty('fail:' + full.id, JSON.stringify(f));
-      fail_(f.until > Date.now() ? 'Too many wrong PINs. Locked for ' + LOCK_MINUTES + ' minutes.' : 'Wrong PIN. ' + (MAX_FAILS - f.n) + ' tries left.');
-    }
-    props.deleteProperty('fail:' + full.id);
-    return { ok: true, token: newSession_(full.id) };
+    checkPin_(ss, b.accountId, b.pin);
+    return { ok: true, token: newSession_(b.accountId) };
   }
 
   var me = me_(ss, b.session);
+
+  if (b.action === 'confirm') {
+    // Re-enter your PIN before something drastic (bulk delete). Gives a 10-minute, single-use confirmation.
+    checkPin_(ss, me.id, b.pin);
+    var c = Utilities.getUuid().replace(/-/g, '');
+    PropertiesService.getScriptProperties().setProperty('conf:' + c, JSON.stringify({ a: me.id, exp: Date.now() + 10 * 60000 }));
+    return { ok: true, confirm: c };
+  }
+
+  if (b.action === 'aiStatus') {
+    var p0 = PropertiesService.getScriptProperties();
+    return { ok: true, hasKey: !!p0.getProperty('ANTHROPIC_API_KEY'), usedToday: Number(p0.getProperty(aiDay_()) || 0), limit: AI_DAILY_LIMIT };
+  }
+
+  if (b.action === 'setAiKey') {
+    if (me.role !== 'admin') fail_('Only an admin can set the Claude API key.');
+    var p1 = PropertiesService.getScriptProperties();
+    if (b.apiKey) p1.setProperty('ANTHROPIC_API_KEY', String(b.apiKey).trim());
+    else p1.deleteProperty('ANTHROPIC_API_KEY');
+    return { ok: true };
+  }
+
+  if (b.action === 'ai') {
+    if (me.role === 'viewer') fail_('Viewers can’t import statements.');
+    return { ok: true, text: claude_(b.system, b.user, b.schema) };
+  }
 
   if (b.action === 'logout') {
     PropertiesService.getScriptProperties().deleteProperty('sess:' + b.session);
@@ -301,7 +350,10 @@ function apply_(ss, me, op) {
   if (MONEY_TABLES[op.table]) {
     if (me.role === 'viewer') fail_('Viewers can look but not change anything.');
     if (op.op === 'upsert') upsert_(ss, op.table, op.rows);
-    else if (op.op === 'delete') remove_(ss, op.table, op.ids);
+    else if (op.op === 'delete') {
+      if ((op.ids || []).length > BULK_DELETE) useConfirm_(me, op.confirm);
+      remove_(ss, op.table, op.ids);
+    }
     return;
   }
   if (op.table === 'Accounts') return accounts_(ss, me, op);
@@ -347,4 +399,44 @@ function accounts_(ss, me, op) {
   });
   if (!adminsLeft(Object.keys(byId).map(function (k) { return byId[k]; }))) fail_('The family must keep at least one admin.');
   upsert_(ss, 'Accounts', out);
+}
+
+/* ------------------------------------------------------------------ Claude categorising */
+
+function aiDay_() { return 'aiuse:' + Utilities.formatDate(new Date(), 'UTC', 'yyyy-MM-dd'); }
+
+/** One Messages API call with structured output. Returns the JSON text; the app checks every label. */
+function claude_(system, user, schema) {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('ANTHROPIC_API_KEY');
+  if (!key) fail_('No Claude API key is set for this family. An admin can add one in Settings.');
+  if (typeof system !== 'string' || typeof user !== 'string' || !schema) fail_('Bad categorising request.');
+  if (system.length + user.length > 200000) fail_('Too many lines in one go.');
+  var day = aiDay_();
+  var used = Number(props.getProperty(day) || 0);
+  if (used >= AI_DAILY_LIMIT) fail_('The family has used today’s ' + AI_DAILY_LIMIT + ' Claude requests. Try again tomorrow.');
+  props.setProperty(day, String(used + 1));
+
+  var res = UrlFetchApp.fetch('https://api.anthropic.com/v1/messages', {
+    method: 'post',
+    contentType: 'application/json',
+    headers: { 'x-api-key': key, 'anthropic-version': '2026-10-21' },
+    muteHttpExceptions: true,
+    payload: JSON.stringify({
+      model: AI_MODEL,
+      max_tokens: 16000,
+      system: system,
+      messages: [{ role: 'user', content: user }],
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: schema } },
+    }),
+  });
+  var code = res.getResponseCode();
+  var body = {};
+  try { body = JSON.parse(res.getContentText()); } catch (e) {}
+  if (code === 401) fail_('Claude didn’t accept the API key. An admin can update it in Settings.');
+  if (code === 429 || code === 529) fail_('Claude is busy or the API limit is reached. Wait a minute and try again.');
+  if (code !== 200) fail_('Claude returned an error (' + code + '): ' + (body.error && body.error.message ? body.error.message : 'unknown'));
+  if (body.stop_reason === 'refusal') fail_('Claude declined to categorise these lines. Categorise them by hand.');
+  if (body.stop_reason === 'max_tokens') fail_('The answer was cut off. Try again with fewer lines.');
+  return (body.content || []).filter(function (c) { return c.type === 'text'; }).map(function (c) { return c.text; }).join('');
 }

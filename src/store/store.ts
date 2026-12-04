@@ -57,6 +57,8 @@ interface State {
   addTxns: (t: Txn[]) => void;
   updateTxn: (t: Txn) => void;
   deleteTxns: (ids: string[]) => void;
+  /** Delete many transactions after re-checking the signed-in person's PIN. */
+  bulkDelete: (ids: string[], pin: string) => Promise<void>;
   upsertBudgets: (b: Budget[]) => void;
   deleteBudgets: (ids: string[]) => void;
   upsertGoal: (g: Goal) => void;
@@ -124,7 +126,7 @@ export const useStore = create<State>()(
         } catch (e) {
           if (!sessionEnded(e)) set({ sync: 'error', syncError: (e as Error).message });
           // A change the sheet refused (e.g. no permission) would block everything after it: drop the queue head.
-          if (!(e instanceof api.SessionEnded) && /only|viewers|must keep|needs a pin/i.test((e as Error).message)) set((s) => ({ queue: s.queue.slice(1) }));
+          if (!(e instanceof api.SessionEnded) && /only|viewers|must keep|needs a pin|needs your pin|confirmation has expired/i.test((e as Error).message)) set((s) => ({ queue: s.queue.slice(1) }));
         }
       };
 
@@ -282,6 +284,21 @@ export const useStore = create<State>()(
           const gone = new Set(ids);
           set((s) => ({ transactions: s.transactions.filter((x) => !gone.has(x.id)) }));
           enqueue(del('Transactions', ids));
+        },
+        bulkDelete: async (ids, pin) => {
+          const p = perms();
+          need(p.canWrite, 'Viewers can’t delete transactions.');
+          const { connection, session } = get();
+          let confirm: string | undefined;
+          if (connection && session?.token) {
+            confirm = await api.confirmPin(connection, session.token, pin); // the sheet checks the PIN (and counts wrong tries)
+          } else {
+            const m = p.me!;
+            if (!m.salt || (await hashPin(pin, m.salt)) !== m.pinHash) throw new Error('Wrong PIN. Try again.');
+          }
+          const gone = new Set(ids);
+          set((s) => ({ transactions: s.transactions.filter((x) => !gone.has(x.id)) }));
+          enqueue({ op: 'delete', table: 'Transactions', ids, confirm });
         },
         upsertBudgets: (b) => {
           need(perms().canWrite, 'Viewers can’t change budgets.');

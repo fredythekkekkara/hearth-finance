@@ -97,7 +97,7 @@ export interface Classified {
   paidBy: string;
   owner: Owner;
   goalId?: string;
-  confidence: 'rule' | 'keyword' | 'guess' | 'transfer';
+  confidence: 'rule' | 'keyword' | 'guess' | 'transfer' | 'ai';
   /** Why we think so, in plain words. */
   reason?: string;
 }
@@ -191,4 +191,14 @@ export function accountsOf(settings: { accounts?: BankAccount[]; members: Member
   return settings.members
     .filter((m) => m.role !== 'viewer')
     .map((m) => ({ id: `main-${m.id}`, name: `${m.name}’s main account`, owner: m.id, kind: 'current' as const, hints: '' }));
+}
+
+/** A transfer line from this statement's point of view: with my own accounts, the joint account, or a family member. */
+export function transferLine(party: 'own' | 'joint' | string, signed: number, me: string) {
+  const incoming = signed > 0;
+  const t = (categoryId: string, paidBy: string, owner: string) => ({ categoryId, kind: 'transfer' as const, paidBy, owner, goalId: undefined });
+  if (party === 'own') return t(TRANSFER.own, me, me);
+  if (party === 'joint') return incoming ? t(TRANSFER.own, 'shared', me) : t(TRANSFER.pool, me, 'shared');
+  if (me === 'shared') return incoming ? t(TRANSFER.pool, party, 'shared') : t(TRANSFER.own, 'shared', party);
+  return incoming ? t(TRANSFER.family, party, me) : t(TRANSFER.family, me, party);
 }

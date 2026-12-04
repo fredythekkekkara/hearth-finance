@@ -3,7 +3,7 @@ import type { Budget, Connection, Goal, Member, Rule, Settings, Txn } from './ty
 export type Table = 'Transactions' | 'Budgets' | 'Goals' | 'Rules' | 'Accounts';
 export type Op =
   | { op: 'upsert'; table: Table; rows: object[] }
-  | { op: 'delete'; table: Table; ids: string[] }
+  | { op: 'delete'; table: Table; ids: string[]; confirm?: string }
   | { op: 'settings'; value: Partial<Settings> };
 
 export interface Remote {
@@ -51,6 +51,16 @@ export const login = (c: Connection, accountId: string, pin: string) =>
   call<{ token: string }>(c, { action: 'login', accountId, pin }).then((r) => r.token);
 
 export const logout = (c: Connection, session: string) => call(c, { action: 'logout', session }).catch(() => undefined);
+
+/** Re-check the signed-in person's PIN on the sheet; returns a single-use confirmation for a bulk delete. */
+export const confirmPin = (c: Connection, session: string, pin: string) =>
+  call<{ confirm: string }>(c, { action: 'confirm', session, pin }).then((r) => r.confirm);
+
+/** Claude categorising through the family sheet: the API key stays in the sheet's script settings. */
+export const aiStatus = (c: Connection, session: string) => call<{ hasKey: boolean; usedToday: number; limit: number }>(c, { action: 'aiStatus', session });
+export const setAiKey = (c: Connection, session: string, apiKey: string) => call(c, { action: 'setAiKey', session, apiKey });
+export const aiClassify = (c: Connection, session: string, req: { system: string; user: string; schema: object }) =>
+  call<{ text: string }>(c, { action: 'ai', session, ...req }).then((r) => r.text);
 
 export const bootstrap = (c: Connection, accountId: string, data: object) =>
   call<{ token: string }>(c, { action: 'bootstrap', accountId, data }).then((r) => r.token);

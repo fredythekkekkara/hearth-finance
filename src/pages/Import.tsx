@@ -5,10 +5,12 @@ import { format, parseISO } from 'date-fns';
 import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
 import { AccountForm, AccountIcon, KIND, useAccounts } from '../components/Accounts';
+import { AiCategorise } from '../components/AiCategorise';
+import type { Labelled } from '../lib/ai';
 import { PageHead } from '../components/Layout';
 import { CategorySelect, GoalSelect, OwnerSelect } from '../components/TxnForm';
 import { Empty, OwnerTag, Panel, Seg, Sheet, useMoney } from '../components/ui';
-import { classify, findCounterpart, isDuplicate, kindFor, type Classified } from '../lib/categorize';
+import { classify, findCounterpart, isDuplicate, kindFor, transferLine, type Classified } from '../lib/categorize';
 import { applyMapping, guessMapping, readFile, type Grid, type Mapping } from '../lib/statement';
 import { TRANSFER, TRANSFER_INFO, type BankAccount, type Category, type Member, type Rule, type Txn } from '../lib/types';
 import { merchantKey, uid } from '../lib/util';
@@ -41,6 +43,7 @@ export default function Import() {
   const [step, setStep] = useState(0);
   const [accountId, setAccountId] = useState(() => accounts.find((a) => a.owner === me?.id)?.id ?? accounts[0]?.id ?? '');
   const [addingAccount, setAddingAccount] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [grid, setGrid] = useState<Grid>([]);
   const [map, setMap] = useState<Mapping | null>(null);
@@ -94,6 +97,19 @@ export default function Import() {
   };
 
   const patch = useCallback((key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p, changed: true } : r))), []);
+
+  /** Apply Claude's labels: only type/category/owner change; amounts, dates and inclusion never do. */
+  const applyAi = (updates: Map<number, Labelled>) =>
+    setRows((rs) =>
+      rs.map((r, i) => {
+        const u = updates.get(i);
+        if (!u || !r.include || r.dup || r.counterpart) return r;
+        const same = u.categoryId === r.categoryId && u.kind === r.kind && u.owner === r.owner && u.paidBy === r.paidBy;
+        const goalId = u.kind === 'saving' ? r.goalId ?? goals.find((g) => g.owner === u.owner)?.id : undefined;
+        return { ...r, categoryId: u.categoryId, kind: u.kind, owner: u.owner, paidBy: u.paidBy, goalId, reason: u.note, confidence: 'ai', changed: true, reviewed: same ? r.reviewed : false };
+      }),
+    );
+  const aiLines = rows.map((r, i) => ({ i, date: r.date, description: r.description, signed: r.signed, ok: r.include && !r.dup && !r.counterpart })).filter((l) => l.ok);
 
   const reviewedCount = rows.filter((r) => r.reviewed).length;
   const pending = rows.length - reviewedCount;
@@ -272,6 +288,7 @@ export default function Import() {
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    <button className="btn btn-brass" onClick={() => setAiOpen(true)} disabled={!aiLines.length}><Sparkles size={16} /> Categorise with Claude</button>
                     <Seg value={view} onChange={setView} options={[{ value: 'cards', label: <span className="flex items-center gap-1"><Keyboard size={14} /> One by one</span> }, { value: 'list', label: <span className="flex items-center gap-1"><List size={14} /> List</span> }]} />
                     <button className="btn btn-primary" disabled={pending > 0 || !included.length} onClick={save} title={pending ? `Check the remaining ${pending} lines first` : undefined}>
                       <Check size={16} /> Save {included.length}
@@ -310,6 +327,7 @@ export default function Import() {
                           <div className="flex items-center gap-2 truncate font-medium">
                             {r.confidence === 'rule' && <Sparkles size={13} className="flex-none text-brass" />}
                             {r.confidence === 'transfer' && <ArrowLeftRight size={13} className="flex-none text-pine" />}
+                            {r.confidence === 'ai' && <span className="flex-none rounded bg-brass-soft px-1.5 text-[11px] font-semibold text-ink" title={r.reason}>Claude</span>}
                             {r.description}
                           </div>
                           <div className="text-xs text-ink-2">
@@ -354,6 +372,15 @@ export default function Import() {
         </motion.div>
       </AnimatePresence>
 
+      <Sheet open={aiOpen} onClose={() => setAiOpen(false)} title="Categorise with Claude" wide>
+        {aiOpen && account && (
+          <AiCategorise
+            lines={aiLines.map(({ ok: _ok, ...l }) => l)}
+            ctx={{ account, accounts, members: settings.members, categories: settings.categories, currency: settings.currency }}
+            onApply={applyAi}
+          />
+        )}
+      </Sheet>
       <Sheet open={addingAccount} onClose={() => setAddingAccount(false)} title="Add an account">
         <AccountForm onDone={(a) => { setAddingAccount(false); if (a) setAccountId(a.id); }} />
       </Sheet>
@@ -372,18 +399,9 @@ function partyOf(r: Row, me: string): Party {
   return r.paidBy === me ? r.owner : r.paidBy;
 }
 
-function transferWith(party: Party, signed: number, me: string): Partial<Row> {
-  const incoming = signed > 0;
-  const t = (categoryId: string, paidBy: string, owner: string) => ({ categoryId, kind: 'transfer' as const, paidBy, owner, goalId: undefined });
-  if (party === 'own') return t(TRANSFER.own, me, me);
-  if (party === 'joint') return incoming ? t(TRANSFER.own, 'shared', me) : t(TRANSFER.pool, me, 'shared');
-  if (me === 'shared') return incoming ? t(TRANSFER.pool, party, 'shared') : t(TRANSFER.own, 'shared', party);
-  return incoming ? t(TRANSFER.family, party, me) : t(TRANSFER.family, me, party);
-}
-
 function retype(r: Row, type: LineType, me: string, cats: Category[]): Partial<Row> {
   const cat = (id: string) => cats.find((c) => c.id === id);
-  if (type === 'transfer') return transferWith('own', r.signed, me);
+  if (type === 'transfer') return transferLine('own', r.signed, me);
   if (type === 'income') return { kind: 'income', categoryId: cat(r.categoryId)?.division === 'income' ? r.categoryId : 'other-income', paidBy: me, owner: me, goalId: undefined };
   if (type === 'saving') return { kind: 'saving', categoryId: 'saving', paidBy: me, owner: me };
   const keep = cat(r.categoryId);
@@ -417,7 +435,7 @@ function LineEditor({ row, account, compact, onPatch }: { row: Row; account: Ban
     if (t === 'transfer') {
       // Prefer a family member if the line already names one
       const named = settings.members.find((m) => m.id !== me && new RegExp(`\\b${m.name.split(/\s+/)[0]}\\b`, 'i').test(row.description));
-      Object.assign(p, transferWith(named ? named.id : 'own', row.signed, me));
+      Object.assign(p, transferLine(named ? named.id : 'own', row.signed, me));
     }
     onPatch(p);
   };
@@ -435,7 +453,7 @@ function LineEditor({ row, account, compact, onPatch }: { row: Row; account: Ban
       {type === 'transfer' ? (
         <div>
           {!compact && <span className="label">{row.signed > 0 ? 'Where did it come from?' : 'Where did it go?'}</span>}
-          <select className={clsx('field', compact && '!h-9 text-sm')} value={partyOf(row, me)} onChange={(e) => onPatch(transferWith(e.target.value, row.signed, me))} aria-label="Transfer with">
+          <select className={clsx('field', compact && '!h-9 text-sm')} value={partyOf(row, me)} onChange={(e) => onPatch(transferLine(e.target.value, row.signed, me))} aria-label="Transfer with">
             {parties.map((p) => <option key={p.id} value={p.id}>{row.signed > 0 ? 'From ' : 'To '}{p.label}</option>)}
           </select>
         </div>
@@ -501,6 +519,7 @@ function ReviewCard({ row, index, total, fmt, account, onPatch, onKeep, onSkip, 
   const why =
     row.counterpart ? 'Already recorded from another statement'
     : row.confidence === 'transfer' ? `Recognised: ${row.reason}`
+    : row.confidence === 'ai' ? `Claude: ${row.reason || 'suggested'}`
     : row.confidence === 'rule' ? 'Matched one of your earlier choices'
     : row.confidence === 'keyword' ? 'Guessed from the shop name'
     : row.reason ?? 'No match. Please check this one.';

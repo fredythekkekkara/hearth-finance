@@ -36,6 +36,23 @@ List every account and card on the **Family page → Bank accounts**: whose it i
 - **No double counting:** when you import the other side of a transfer (your Revolut statement, or your partner's statement showing "From FREDY"), Hearth matches it to the line already saved (same amount, within 4 days) and leaves it out by default.
 - **You stay in charge:** every line has a type picker (Spending, Income, Saving, Transfer) with a plain explanation of how it will be counted. Lines Hearth isn't sure about are marked *please check*.
 
+## Claude categorising (optional)
+
+In the importer, **Categorise with Claude** asks Claude Haiku (`claude-haiku-5-5`) to suggest a type (spending, income, saving or transfer), a category and an owner for every line.
+
+- **It only labels lines.** Amounts, dates and descriptions are never taken from Claude. Each answer is matched to an existing line by number, lines can't be added or removed, and lines already left out (duplicates, the other side of a transfer) aren't sent, so nothing is counted twice. Answers that don't fit your categories or people are ignored. Money in can't be relabelled as spending (it becomes a refund) and money out can't become income.
+- **You still check every line** before saving; Claude's suggestions are marked *Claude* with a short reason.
+- **Three ways to run it:**
+  1. **Family key (recommended):** an admin pastes an API key in **Settings → Claude categorising → Save to sheet**. It's stored in the Apps Script's properties, every call goes through the sheet, and the key never reaches anyone's phone. The model and settings are fixed in the script, and there's a cap of 200 requests per day.
+  2. **Key on this device:** for a family without a sheet. The key is kept in that browser only.
+  3. **Copy & paste:** no key needed. Copy the request, paste it into the Claude app, and paste the reply back.
+- Get an API key in the Claude Console (platform.claude.com → API keys). API use is billed there, separately from a Claude app subscription; a month's statement costs well under one cent with Haiku.
+- What's sent to Anthropic: each line's date, amount and description, plus your category names, family first names and account names.
+
+## Deleting in bulk
+
+**Activity → Bulk delete** (or **Select** to tick lines) removes: the ticked lines, everything shown, a whole month, **one statement import** (handy for undoing a test import), the sample data, or everything (admins only). It always asks for **your PIN**. With a sheet connected, the sheet itself checks the PIN, counts wrong tries, and refuses to delete more than 20 rows without that confirmation.
+
 ## What it does
 
 | Page | What you get |
@@ -74,7 +91,7 @@ The sheet gets tabs for **Accounts** (people), Transactions, Budgets, Goals, Rul
 - Roles are enforced by the script itself, not just hidden in the app.
 - Forgotten admin PIN: in the Apps Script editor, run `resetPinByName("Your name", "1234")`. To end every session, run `signEveryoneOut`.
 
-> If you change `Code.gs` later, use **Deploy → Manage deployments → Edit → New version** so the URL stays the same.
+> If you change `Code.gs` later (this version added bulk-delete confirmation and Claude categorising), paste it in again and use **Deploy → Manage deployments → Edit → New version** so the URL stays the same.
 
 ## Run locally
 
