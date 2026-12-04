@@ -62,6 +62,11 @@ export interface Budget {
   categoryId: string;
   owner: Owner;
   amount: number; // monthly
+  /**
+   * 'YYYY-MM': this line applies to that month only and overrides the default for the same category + owner.
+   * Empty: the default, used by every month that has no line of its own. An override of 0 removes the line for that month.
+   */
+  month?: string;
 }
 
 export interface Goal {

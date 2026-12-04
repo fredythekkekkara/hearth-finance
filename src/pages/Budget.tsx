@@ -1,11 +1,11 @@
 import { motion } from 'motion/react';
-import { AlertTriangle, CheckCircle2, Plus, Target, Trash2, Wand2 } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Copy, Pin, Plus, RotateCcw, Target, Trash2, Wand2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Area, Bar as RBar, BarChart, CartesianGrid, ComposedChart, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHead } from '../components/Layout';
 import { CategorySelect, OwnerSelect } from '../components/TxnForm';
 import { ChartTip, Empty, Legend, OwnerTag, Panel, Seg, useMoney, Amount } from '../components/ui';
-import { budgetLines, burnDown, forecast, history, inMonth, unbudgeted, type BudgetLine } from '../lib/finance';
+import { budgetKey, budgetLines, budgetsFor, burnDown, forecast, history, inMonth, unbudgeted, type BudgetLine, type MonthBudget } from '../lib/finance';
 import { seriesVar } from '../lib/palette';
 import { DIVISIONS, type Budget as B } from '../lib/types';
 import { lastMonths, monthLabel, shiftMonth, sum, thisMonth, uid } from '../lib/util';
@@ -14,16 +14,18 @@ import { usePerms, useStore } from '../store/store';
 export default function Budget() {
   const [tab, setTab] = useState<'compare' | 'forecast' | 'plan'>('compare');
   const budgets = useStore((s) => s.budgets);
+  const month = useStore((s) => s.month);
   const { canWrite } = usePerms();
+  const thisMonth = useMemo(() => budgetsFor(budgets, month), [budgets, month]);
   return (
     <>
-      <PageHead title="Budget & forecast" sub="Set a monthly amount per category, for the shared pool or for one person. Shared amounts are split by your agreed percentages.">
+      <PageHead title="Budget & forecast" sub={`Each month has its own budget. Use the month at the top to choose which one you’re looking at or editing. Shared amounts are split by your agreed percentages.`}>
         <Seg value={tab} onChange={setTab} options={[{ value: 'compare', label: 'Budget vs actual' }, { value: 'forecast', label: 'Forecast' }, ...(canWrite ? [{ value: 'plan' as const, label: 'Edit budget' }] : [])]} />
       </PageHead>
-      {!budgets.length && tab !== 'plan' ? (
+      {!thisMonth.length && tab !== 'plan' ? (
         <Panel>
-          <Empty icon={<Target size={22} />} title="No budget yet" action={canWrite ? <button className="btn btn-primary" onClick={() => setTab('plan')}>Create a budget</button> : undefined}>
-            Start from your last three months of spending, then adjust.
+          <Empty icon={<Target size={22} />} title={`No budget for ${monthLabel(month, true)}`} action={canWrite ? <button className="btn btn-primary" onClick={() => setTab('plan')}>Set this month’s budget</button> : undefined}>
+            Copy last month’s budget or start from your last three months of spending, then adjust.
           </Empty>
         </Panel>
       ) : tab === 'compare' ? <Compare /> : tab === 'forecast' ? <Forecast /> : <Plan />}
@@ -36,8 +38,9 @@ function Compare() {
   const fmt = useMoney();
   const { members, categories } = settings;
   const mTx = useMemo(() => inMonth(transactions, month), [transactions, month]);
-  const lines = useMemo(() => budgetLines(budgets, mTx, categories, members), [budgets, mTx, categories, members]);
-  const loose = useMemo(() => unbudgeted(budgets, mTx), [budgets, mTx]);
+  const monthBudgets = useMemo(() => budgetsFor(budgets, month), [budgets, month]);
+  const lines = useMemo(() => budgetLines(monthBudgets, mTx, categories, members), [monthBudgets, mTx, categories, members]);
+  const loose = useMemo(() => unbudgeted(monthBudgets, mTx), [monthBudgets, mTx]);
   const totalB = sum(lines, (l) => l.budget.amount);
   const totalA = sum(lines, (l) => l.actual);
   const totalOver = sum(lines, (l) => l.over);
@@ -194,7 +197,8 @@ function Stat({ label, value, tone, note }: { label: string; value: number; tone
 }
 
 function Forecast() {
-  const { budgets, transactions, settings, month } = useStore();
+  const { budgets: allBudgets, transactions, settings, month } = useStore();
+  const budgets = useMemo(() => budgetsFor(allBudgets, month), [allBudgets, month]);
   const fmt = useMoney();
   const { categories } = settings;
   const mTx = useMemo(() => inMonth(transactions, month), [transactions, month]);
@@ -309,8 +313,58 @@ function Plan() {
   const { budgets, upsertBudgets, deleteBudgets, transactions, settings, month } = useStore();
   const fmt = useMoney();
   const { members, categories } = settings;
+  const [scope, setScope] = useState<'month' | 'default'>('month');
   const [draft, setDraft] = useState<B>({ id: '', categoryId: 'groceries', owner: 'shared', amount: 0 });
+  const [note, setNote] = useState('');
   const catBy = new Map(categories.map((c) => [c.id, c]));
+  const prev = shiftMonth(month, -1);
+  const label = monthLabel(month, true);
+
+  // What the list shows: this month's budget (own lines + defaults), or the defaults themselves.
+  const rows: MonthBudget[] = scope === 'month' ? budgetsFor(budgets, month) : budgets.filter((b) => !b.month).map((b) => ({ ...b, from: 'default' as const }));
+  const removedThisMonth = scope === 'month' ? budgetsFor(budgets, month, true).filter((b) => b.from === 'month' && b.amount === 0 && b.base) : [];
+  const ownLines = budgets.filter((b) => b.month === month);
+  const flash = (t: string) => { setNote(t); setTimeout(() => setNote(''), 2500); };
+
+  const setAmount = (row: MonthBudget, amount: number) => {
+    if (amount === row.amount) return;
+    if (scope === 'default' || row.from === 'month') upsertBudgets([{ id: row.id, categoryId: row.categoryId, owner: row.owner, amount, month: row.month }]);
+    else upsertBudgets([{ id: uid(), categoryId: row.categoryId, owner: row.owner, amount, month }]); // first change this month: make it its own line
+  };
+  const remove = (row: MonthBudget) => {
+    if (scope === 'default') return deleteBudgets([row.id]);
+    if (row.from === 'default') return upsertBudgets([{ id: uid(), categoryId: row.categoryId, owner: row.owner, amount: 0, month }]);
+    if (row.base) return upsertBudgets([{ id: row.id, categoryId: row.categoryId, owner: row.owner, amount: 0, month }]);
+    deleteBudgets([row.id]);
+  };
+  const add = (b: B) => {
+    const existing = scope === 'month' ? budgetsFor(budgets, month, true).find((x) => budgetKey(x) === budgetKey(b) && x.from === 'month') : budgets.find((x) => !x.month && budgetKey(x) === budgetKey(b));
+    upsertBudgets([{ ...b, id: existing?.id ?? uid(), month: scope === 'month' ? month : undefined }]);
+  };
+
+  const copyFromPrev = () => {
+    const from = budgetsFor(budgets, prev);
+    if (!from.length) return flash(`${monthLabel(prev, true)} has no budget to copy.`);
+    if (ownLines.length) deleteBudgets(ownLines.map((b) => b.id));
+    const defaults = new Map(budgets.filter((b) => !b.month).map((b) => [budgetKey(b), b.amount]));
+    // Only lines that differ from the default need their own copy; matching ones keep following the default.
+    const lines = from.filter((b) => defaults.get(budgetKey(b)) !== b.amount).map((b) => ({ id: uid(), categoryId: b.categoryId, owner: b.owner, amount: b.amount, month }));
+    const dropped = budgets.filter((b) => !b.month && !from.some((x) => budgetKey(x) === budgetKey(b))).map((b) => ({ id: uid(), categoryId: b.categoryId, owner: b.owner, amount: 0, month }));
+    upsertBudgets([...lines, ...dropped]);
+    flash(`Copied ${monthLabel(prev, true)}’s budget into ${label}.`);
+  };
+  const resetToDefault = () => {
+    if (!confirm(`Remove ${label}’s own changes so it follows the default budget again?`)) return;
+    deleteBudgets(ownLines.map((b) => b.id));
+    flash(`${label} now follows the default budget.`);
+  };
+  const makeDefault = () => {
+    if (!confirm(`Make ${label}’s budget the default for every month that hasn’t been changed?`)) return;
+    const current = budgetsFor(budgets, month);
+    deleteBudgets(budgets.filter((b) => !b.month || b.month === month).map((b) => b.id));
+    upsertBudgets(current.map((b) => ({ id: uid(), categoryId: b.categoryId, owner: b.owner, amount: b.amount })));
+    flash(`${label}’s budget is now the default.`);
+  };
 
   const suggestFromHistory = () => {
     const months = lastMonths(shiftMonth(month, -1), 3);
@@ -320,53 +374,90 @@ function Plan() {
       const k = t.categoryId + '|' + t.owner;
       totals.set(k, (totals.get(k) ?? 0) + t.amount);
     }
-    const existing = new Set(budgets.map((b) => b.categoryId + '|' + b.owner));
-    const add: B[] = [];
+    const existing = new Set(rows.map(budgetKey));
+    const out: B[] = [];
     totals.forEach((v, k) => {
       if (existing.has(k)) return;
       const [categoryId, owner] = k.split('|');
       const avg = v / 3;
       if (avg < 5) return;
-      add.push({ id: uid(), categoryId, owner, amount: Math.ceil(avg / 5) * 5 });
+      out.push({ id: uid(), categoryId, owner, amount: Math.ceil(avg / 5) * 5, month: scope === 'month' ? month : undefined });
     });
-    upsertBudgets(add);
+    upsertBudgets(out);
+    flash(out.length ? `Added ${out.length} lines from your last three months.` : 'Every category you spent on already has a budget.');
   };
 
-  const sharedTotal = sum(budgets.filter((b) => b.owner === 'shared'), (b) => b.amount);
+  const sharedTotal = sum(rows.filter((b) => b.owner === 'shared'), (b) => b.amount);
+  const total = sum(rows, (b) => b.amount);
 
   return (
     <div className="grid gap-4 lg:grid-cols-[1.5fr_1fr]">
-      <Panel title="Monthly budget" sub="Amounts repeat every month. Change any number and it saves straight away." action={<button className="btn btn-ghost btn-sm" onClick={suggestFromHistory}><Wand2 size={14} /> Fill from last 3 months</button>}>
-        <form className="well mb-4 grid gap-2 p-3 sm:grid-cols-[1.4fr_1fr_110px_auto]" onSubmit={(e) => { e.preventDefault(); if (draft.amount > 0) { upsertBudgets([{ ...draft, id: uid() }]); setDraft({ ...draft, amount: 0 }); } }}>
+      <Panel
+        title={scope === 'month' ? `Budget for ${label}` : 'Default budget'}
+        sub={scope === 'month' ? `Changes here apply to ${label} only. Lines marked “default” follow the default until you change them.` : 'Used by every month that hasn’t been changed. Months with their own changes keep them.'}
+        action={<Seg size="sm" value={scope} onChange={setScope} options={[{ value: 'month', label: 'This month' }, { value: 'default', label: 'Default' }]} />}
+      >
+        <div className="mb-3 flex flex-wrap gap-2">
+          {scope === 'month' && <button className="btn btn-ghost btn-sm" onClick={copyFromPrev}><Copy size={14} /> Copy from {monthLabel(prev)}</button>}
+          <button className="btn btn-ghost btn-sm" onClick={suggestFromHistory}><Wand2 size={14} /> Fill from last 3 months</button>
+          {scope === 'month' && ownLines.length > 0 && <button className="btn btn-ghost btn-sm" onClick={resetToDefault}><RotateCcw size={14} /> Reset to default</button>}
+          {scope === 'month' && rows.length > 0 && <button className="btn btn-ghost btn-sm" onClick={makeDefault}><Pin size={14} /> Use as default</button>}
+        </div>
+        {note && <p className="mb-3 rounded-xl bg-good-soft px-3 py-2 text-sm text-good">{note}</p>}
+
+        <form className="well mb-4 grid gap-2 p-3 sm:grid-cols-[1.4fr_1fr_110px_auto]" onSubmit={(e) => { e.preventDefault(); if (draft.amount > 0) { add(draft); setDraft({ ...draft, amount: 0 }); } }}>
           <CategorySelect value={draft.categoryId} onChange={(id) => setDraft({ ...draft, categoryId: id, owner: ['home', 'auto'].includes(catBy.get(id)!.division) ? 'shared' : draft.owner })} />
           <OwnerSelect value={draft.owner} onChange={(v) => setDraft({ ...draft, owner: v })} />
           <input className="field num" type="number" min={0} inputMode="decimal" placeholder="Amount" value={draft.amount || ''} onChange={(e) => setDraft({ ...draft, amount: Number(e.target.value) })} aria-label="Amount" />
           <button className="btn btn-primary" disabled={!(draft.amount > 0)}><Plus size={16} /> Add</button>
         </form>
-        {DIVISIONS.filter((d) => budgets.some((b) => catBy.get(b.categoryId)?.division === d.id)).map((d) => (
+
+        {!rows.length && <p className="py-4 text-center text-sm text-ink-2">{scope === 'month' ? `No budget for ${label} yet. Copy last month’s, fill from your spending, or add lines above.` : 'No default budget yet.'}</p>}
+        {DIVISIONS.filter((d) => rows.some((b) => catBy.get(b.categoryId)?.division === d.id)).map((d) => (
           <div key={d.id} className="mb-4">
-            <h3 className="mb-1 flex justify-between text-sm font-semibold text-ink-2"><span>{d.name}</span><span className="num">{fmt(sum(budgets.filter((b) => catBy.get(b.categoryId)?.division === d.id), (b) => b.amount))}</span></h3>
+            <h3 className="mb-1 flex justify-between text-sm font-semibold text-ink-2"><span>{d.name}</span><span className="num">{fmt(sum(rows.filter((b) => catBy.get(b.categoryId)?.division === d.id), (b) => b.amount))}</span></h3>
             <ul className="divide-y divide-line/70">
-              {budgets.filter((b) => catBy.get(b.categoryId)?.division === d.id).map((b) => {
+              {rows.filter((b) => catBy.get(b.categoryId)?.division === d.id).map((b) => {
                 const c = catBy.get(b.categoryId)!;
                 return (
-                  <li key={b.id} className="flex items-center gap-2 py-2">
-                    <span className="min-w-0 flex-1 truncate text-sm">{c.emoji} {c.name}</span>
+                  <li key={b.id + month + scope} className="flex items-center gap-2 py-2">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm">{c.emoji} {c.name}</span>
+                      {scope === 'month' && (
+                        b.from === 'month'
+                          ? <span className="text-xs text-brass">{label} only{b.base ? ` · default ${fmt(b.base.amount)}` : ''}</span>
+                          : <span className="text-xs text-ink-3">default</span>
+                      )}
+                    </span>
                     <OwnerTag owner={b.owner} className="hidden w-28 text-xs text-ink-2 sm:inline-flex" />
-                    <input className="field num !h-9 !w-28 text-right" type="number" min={0} defaultValue={b.amount} onBlur={(e) => Number(e.target.value) !== b.amount && upsertBudgets([{ ...b, amount: Number(e.target.value) }])} aria-label={`${c.name} budget`} />
-                    <button className="btn btn-ghost btn-icon btn-sm" onClick={() => deleteBudgets([b.id])} aria-label={`Remove ${c.name}`}><Trash2 size={14} /></button>
+                    <input className="field num !h-9 !w-28 text-right" type="number" min={0} defaultValue={b.amount} onBlur={(e) => setAmount(b, Number(e.target.value))} onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()} aria-label={`${c.name} budget`} />
+                    <button className="btn btn-ghost btn-icon btn-sm" onClick={() => remove(b)} aria-label={`Remove ${c.name}${scope === 'month' ? ` for ${label}` : ''}`} title={scope === 'month' ? `Remove for ${label} only` : 'Remove from the default'}><Trash2 size={14} /></button>
                   </li>
                 );
               })}
             </ul>
           </div>
         ))}
+        {removedThisMonth.length > 0 && (
+          <div className="mt-2 rounded-xl bg-surface-2 p-3 text-sm">
+            <div className="mb-1 font-semibold text-ink-2">Left out of {label}</div>
+            <ul className="space-y-1">
+              {removedThisMonth.map((b) => (
+                <li key={b.id} className="flex items-center justify-between gap-2">
+                  <span>{catBy.get(b.categoryId)?.emoji} {catBy.get(b.categoryId)?.name} <span className="text-ink-3">· default {fmt(b.base!.amount)}</span></span>
+                  <button className="btn btn-ghost btn-sm" onClick={() => deleteBudgets([b.id])}><RotateCcw size={13} /> Put back</button>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {rows.length > 0 && <div className="mt-2 flex justify-between border-t border-line pt-3 text-sm font-semibold"><span>Total</span><span className="num">{fmt(total)}</span></div>}
       </Panel>
 
-      <Panel title="How the shared budget splits" sub={`Shared budget ${fmt(sharedTotal)} a month, by your agreed percentages. Change them under Fair share.`}>
+      <Panel title="How the shared budget splits" sub={`Shared budget ${fmt(sharedTotal)}${scope === 'month' ? ` in ${label}` : ' by default'}, by your agreed percentages. Change them under Fair share.`}>
         <ul className="space-y-3">
-          {members.map((m) => {
-            const own = sum(budgets.filter((b) => b.owner === m.id), (b) => b.amount);
+          {members.filter((m) => m.role !== 'viewer' || rows.some((b) => b.owner === m.id)).map((m) => {
+            const own = sum(rows.filter((b) => b.owner === m.id), (b) => b.amount);
             const fromShared = (sharedTotal * m.share) / 100;
             return (
               <li key={m.id} className="well p-3">

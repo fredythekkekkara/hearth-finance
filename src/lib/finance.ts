@@ -133,6 +133,34 @@ export interface BudgetLine {
   ratio: number;
 }
 
+export const budgetKey = (b: Pick<Budget, 'categoryId' | 'owner'>) => `${b.categoryId}|${b.owner}`;
+
+export interface MonthBudget extends Budget {
+  /** Where this month's figure comes from. */
+  from: 'month' | 'default';
+  /** The default line it overrides, if any. */
+  base?: Budget;
+}
+
+/**
+ * The budget that applies to one month: that month's own lines, plus default lines for every
+ * category + owner the month hasn't set. Lines set to 0 for the month are left out.
+ */
+export function budgetsFor(budgets: Budget[], month: string, keepZero = false): MonthBudget[] {
+  const own = new Map(budgets.filter((b) => b.month === month).map((b) => [budgetKey(b), b]));
+  const defaults = budgets.filter((b) => !b.month);
+  const out: MonthBudget[] = [];
+  for (const d of defaults) {
+    const o = own.get(budgetKey(d));
+    if (o) {
+      own.delete(budgetKey(d));
+      if (o.amount > 0 || keepZero) out.push({ ...o, from: 'month', base: d });
+    } else out.push({ ...d, from: 'default' });
+  }
+  for (const o of own.values()) if (o.amount > 0 || keepZero) out.push({ ...o, from: 'month' });
+  return out;
+}
+
 export function budgetLines(budgets: Budget[], txns: Txn[], cats: Category[], members: Member[]): BudgetLine[] {
   txns = attributePool(txns, members);
   const catById = new Map(cats.map((c) => [c.id, c]));

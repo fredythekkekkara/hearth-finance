@@ -60,7 +60,7 @@ In the importer, **Categorise with Claude** asks Claude Haiku (`claude-haiku-5-5
 | **Overview** | Animated money-flow diagram (each person's money → home, car, personal, savings, unspent), KPIs, a six-month trend, spending by division, and fair-share and budget snapshots. A lens switches between everyone, the shared pool, or one person. |
 | **Activity** | Every transaction for the month, searchable and filterable. Tap one to recategorise it or change who it belongs to. |
 | **Import** | Upload a CSV, Excel or PDF statement. Columns are detected automatically, then every line gets a suggested category. You review each line (one by one with keyboard or swipe, or as a list) before anything is saved. Duplicates are flagged. Your confirmations are remembered, so next month is mostly pre-filled. |
-| **Budget & forecast** | Monthly budgets per category for the shared pool or one person. Budget vs actual bars are split by who paid, with overspend hatched in red. Also: "who carried the budget" (each person's agreed slice vs what they paid), overspend by who paid, month-end projection, categories heading over budget, and a six-month forecast. |
+| **Budget & forecast** | A budget for each month (pick the month at the top; edits change only that month, with copy-from-last-month, reset and a default for unchanged months), per category for the shared pool or one person. Budget vs actual bars are split by who paid, with overspend hatched in red. Also: "who carried the budget" (each person's agreed slice vs what they paid), overspend by who paid, month-end projection, categories heading over budget, and a six-month forecast. |
 | **Fair share** | Agree contribution percentages (or match them to your incomes). See expected vs paid, a settle-up suggestion with a "record payment" button, each month's share of the pool against the agreed line, a running balance, and shared costs by category and payer. |
 | **Savings** | Shared and personal goals with progress rings, pace, an estimated finish date and the deadline gap. Also savings growth over the year and who funded the shared goals. |
 | **Family** | People, roles, PINs, family settings, invite link. |
@@ -91,7 +91,7 @@ The sheet gets tabs for **Accounts** (people), Transactions, Budgets, Goals, Rul
 - Roles are enforced by the script itself, not just hidden in the app.
 - Forgotten admin PIN: in the Apps Script editor, run `resetPinByName("Your name", "1234")`. To end every session, run `signEveryoneOut`.
 
-> If you change `Code.gs` later (this version added bulk-delete confirmation and Claude categorising), paste it in again and use **Deploy → Manage deployments → Edit → New version** so the URL stays the same.
+> If you change `Code.gs` later (recent versions added bulk-delete confirmation, Claude categorising and per-month budgets), paste it in again and use **Deploy → Manage deployments → Edit → New version** so the URL stays the same.
 
 ## Run locally
 

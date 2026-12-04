@@ -30,7 +30,7 @@
 var TABLES = {
   Accounts: ['id', 'name', 'role', 'canManage', 'share', 'slot', 'pinHash', 'salt', 'createdAt'],
   Transactions: ['id', 'date', 'description', 'amount', 'kind', 'categoryId', 'paidBy', 'owner', 'goalId', 'notes', 'source', 'batch', 'createdAt', 'account', 'link'],
-  Budgets: ['id', 'categoryId', 'owner', 'amount'],
+  Budgets: ['id', 'categoryId', 'owner', 'amount', 'month'],
   Goals: ['id', 'name', 'owner', 'target', 'startAmount', 'deadline', 'emoji'],
   Rules: ['id', 'match', 'categoryId', 'owner', 'kind'],
 };
@@ -117,8 +117,9 @@ function readTable_(ss, name, withSecrets) {
     head.forEach(function (h, i) {
       var v = r[i];
       if (!withSecrets && SECRET[h]) return;
-      if (v instanceof Date) v = Utilities.formatDate(v, 'UTC', 'yyyy-MM-dd');
+      if (Object.prototype.toString.call(v) === '[object Date]') v = Utilities.formatDate(v, Session.getScriptTimeZone(), h === 'month' ? 'yyyy-MM' : 'yyyy-MM-dd');
       if (v === '') return;
+      if (h === 'month') v = String(v).slice(0, 7); // always YYYY-MM
       if (h === 'canManage') o[h] = v === true || v === 'true' || v === 'TRUE';
       else o[h] = NUMERIC[h] ? Number(v) : String(v);
     });
@@ -159,8 +160,11 @@ function upsert_(ss, name, rows) {
   });
   if (append.length) {
     var start = sh.getLastRow() + 1;
-    var d = head.indexOf('date');
-    if (d >= 0) sh.getRange(start, d + 1, append.length, 1).setNumberFormat('@');
+    // keep dates and months as plain text so Sheets doesn't turn them into date values
+    ['date', 'month'].forEach(function (col) {
+      var d = head.indexOf(col);
+      if (d >= 0) sh.getRange(start, d + 1, append.length, 1).setNumberFormat('@');
+    });
     sh.getRange(start, 1, append.length, head.length).setValues(append);
   }
 }

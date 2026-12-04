@@ -5,7 +5,7 @@ import { useMemo } from 'react';
 import { LensSwitch, PageHead } from '../components/Layout';
 import { MoneyFlow } from '../components/MoneyFlow';
 import { Amount, Bar, ChartTip, Empty, Legend, Panel, useMoney } from '../components/ui';
-import { budgetLines, fairShare, history, inMonth, lensFilter, summarise } from '../lib/finance';
+import { budgetLines, budgetsFor, fairShare, history, inMonth, lensFilter, summarise } from '../lib/finance';
 import { seriesVar } from '../lib/palette';
 import { DIVISIONS } from '../lib/types';
 import { monthLabel, pct, shiftMonth } from '../lib/util';
@@ -22,7 +22,7 @@ export default function Overview() {
   const prev = useMemo(() => summarise(inMonth(scoped, shiftMonth(month, -1)), categories), [scoped, month, categories]);
   const trend = useMemo(() => history(scoped, categories, month, 6).map((h) => ({ ...h, label: monthLabel(h.month) })), [scoped, categories, month]);
   const share = useMemo(() => fairShare(inMonth(transactions, month), members), [transactions, month, members]);
-  const lines = useMemo(() => budgetLines(budgets, inMonth(transactions, month), categories, members), [budgets, transactions, month, categories, members]);
+  const lines = useMemo(() => budgetLines(budgetsFor(budgets, month), inMonth(transactions, month), categories, members), [budgets, transactions, month, categories, members]);
 
   const lensName = lens === 'all' ? 'the household' : lens === 'shared' ? 'the shared pool' : members.find((m) => m.id === lens)?.name;
 
