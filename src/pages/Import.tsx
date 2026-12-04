@@ -1,45 +1,46 @@
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Check, CheckCheck, FileSpreadsheet, Keyboard, List, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Check, CheckCheck, FileSpreadsheet, Keyboard, Link2, List, Plus, RotateCcw, Sparkles, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { useNavigate } from 'react-router-dom';
 import clsx from 'clsx';
+import { AccountForm, AccountIcon, KIND, useAccounts } from '../components/Accounts';
 import { PageHead } from '../components/Layout';
 import { CategorySelect, GoalSelect, OwnerSelect } from '../components/TxnForm';
-import { Panel, Seg, useMoney } from '../components/ui';
-import { isDuplicate, kindFor, suggest } from '../lib/categorize';
+import { Empty, OwnerTag, Panel, Seg, Sheet, useMoney } from '../components/ui';
+import { classify, findCounterpart, isDuplicate, kindFor, type Classified } from '../lib/categorize';
 import { applyMapping, guessMapping, readFile, type Grid, type Mapping } from '../lib/statement';
-import type { Kind, Owner, Rule, Txn } from '../lib/types';
+import { TRANSFER, TRANSFER_INFO, type BankAccount, type Category, type Member, type Rule, type Txn } from '../lib/types';
 import { merchantKey, uid } from '../lib/util';
-import { seriesVar } from '../lib/palette';
 import { usePerms, useStore } from '../store/store';
-import { Empty } from '../components/ui';
 
-interface Row {
+interface Row extends Classified {
   key: string;
   date: string;
   description: string;
   signed: number;
-  categoryId: string;
-  kind: Kind;
-  owner: Owner;
-  goalId?: string;
   include: boolean;
   reviewed: boolean;
   dup: boolean;
-  confidence: 'rule' | 'keyword' | 'guess';
+  /** Existing transaction this line is the other side of (from another statement). */
+  counterpart?: Txn;
   changed: boolean;
 }
+
+type LineType = 'spend' | 'income' | 'saving' | 'transfer';
+const typeOf = (r: Pick<Row, 'kind'>): LineType => (r.kind === 'expense' ? 'spend' : r.kind === 'income' ? 'income' : r.kind === 'saving' ? 'saving' : 'transfer');
 
 const STEPS = ['Upload', 'Check columns', 'Review lines', 'Save'];
 
 export default function Import() {
-  const { settings, rules, transactions, addTxns, addRules, goals } = useStore();
+  const { settings, rules, transactions, addTxns, addRules, updateTxn, goals } = useStore();
   const fmt = useMoney();
   const nav = useNavigate();
-  const { canWrite } = usePerms();
+  const { canWrite, canManage, me } = usePerms();
+  const { accounts } = useAccounts();
   const [step, setStep] = useState(0);
-  const [paidBy, setPaidBy] = useState(settings.members[0]?.id ?? '');
+  const [accountId, setAccountId] = useState(() => accounts.find((a) => a.owner === me?.id)?.id ?? accounts[0]?.id ?? '');
+  const [addingAccount, setAddingAccount] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [grid, setGrid] = useState<Grid>([]);
   const [map, setMap] = useState<Mapping | null>(null);
@@ -48,8 +49,10 @@ export default function Import() {
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<'cards' | 'list'>('cards');
   const [cursor, setCursor] = useState(0);
-  const [saved, setSaved] = useState<number | null>(null);
+  const [saved, setSaved] = useState<{ n: number; transfers: number } | null>(null);
   const catBy = useMemo(() => new Map(settings.categories.map((c) => [c.id, c])), [settings.categories]);
+  const account = accounts.find((a) => a.id === accountId);
+  const stmtOwner = account?.owner ?? me?.id ?? '';
 
   const onFile = async (f: File) => {
     setError('');
@@ -71,36 +74,32 @@ export default function Import() {
   const parsed = useMemo(() => (map ? applyMapping(grid, map) : []), [grid, map]);
 
   const buildRows = () => {
+    if (!account) return;
     const batch = uid();
+    const used = new Set<string>();
+    const ctx = { account, accounts, members: settings.members, rules, categories: settings.categories };
     const r: Row[] = parsed.map((p, i) => {
-      const s = suggest(p.description, p.signed, rules, settings.categories, paidBy);
+      const c = classify(p.description, p.signed, ctx);
       const dup = isDuplicate({ date: p.date, amount: Math.abs(p.signed), description: p.description }, transactions);
-      const goal = s.kind === 'saving' ? goals.find((g) => g.owner === s.owner)?.id : undefined;
-      return { key: batch + i, ...p, ...s, goalId: goal, include: !dup, reviewed: dup, dup, changed: false };
+      // The other side of a transfer saved from another statement → leave this one out (it would count twice).
+      const counterpart = !dup && (c.kind === 'transfer' || c.kind === 'saving' || c.confidence === 'guess') ? findCounterpart(p.date, p.signed, account, transactions, used) : undefined;
+      if (counterpart) used.add(counterpart.id);
+      const goalId = c.kind === 'saving' ? c.goalId ?? goals.find((g) => g.owner === c.owner)?.id : undefined;
+      const base = counterpart ? { ...c, kind: counterpart.kind, categoryId: counterpart.categoryId, paidBy: counterpart.paidBy, owner: counterpart.owner, goalId: counterpart.goalId } : { ...c, goalId };
+      return { key: batch + i, ...p, ...base, include: !dup && !counterpart, reviewed: dup || !!counterpart, dup, counterpart, changed: false };
     });
     setRows(r);
     setCursor(Math.max(0, r.findIndex((x) => !x.reviewed)));
     setStep(2);
   };
 
-  const patch = useCallback((key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p } : r))), []);
-  const setCat = (r: Row, id: string) => {
-    const c = catBy.get(id)!;
-    const kind = kindFor(c, r.signed);
-    patch(r.key, {
-      categoryId: id,
-      kind,
-      owner: c.division === 'home' || c.division === 'auto' ? 'shared' : c.division === 'income' ? paidBy : r.owner,
-      goalId: kind === 'saving' ? r.goalId : undefined,
-      changed: true,
-    });
-  };
+  const patch = useCallback((key: string, p: Partial<Row>) => setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...p, changed: true } : r))), []);
 
   const reviewedCount = rows.filter((r) => r.reviewed).length;
   const pending = rows.length - reviewedCount;
   const included = rows.filter((r) => r.include);
 
-  // Keyboard review: Enter keeps, X skips, ← goes back
+  // Keyboard review: Enter keeps, X skips, ← → move
   const advance = useCallback(
     (from: number) => {
       const next = rows.findIndex((r, i) => i > from && !r.reviewed);
@@ -112,10 +111,10 @@ export default function Import() {
     (include: boolean) => {
       const r = rows[cursor];
       if (!r) return;
-      patch(r.key, { include, reviewed: true });
+      setRows((rs) => rs.map((x) => (x.key === r.key ? { ...x, include, reviewed: true } : x)));
       advance(cursor);
     },
-    [rows, cursor, patch, advance],
+    [rows, cursor, advance],
   );
   useEffect(() => {
     if (step !== 2 || view !== 'cards') return;
@@ -135,24 +134,26 @@ export default function Import() {
     const now = new Date().toISOString();
     const txns: Txn[] = included.map((r) => ({
       id: uid(), date: r.date, description: r.description, amount: Math.abs(r.signed), kind: r.kind, categoryId: r.categoryId,
-      paidBy, owner: r.owner, goalId: r.goalId, source: 'import', batch, createdAt: now,
+      paidBy: r.paidBy, owner: r.owner, goalId: r.goalId, source: 'import', batch, createdAt: now, account: accountId,
     }));
-    // Remember every confirmed merchant → category, so next month is mostly pre-filled.
+    // Mark the earlier side of each matched transfer so it isn't matched again.
+    for (const r of rows) if (r.counterpart && !r.include) updateTxn({ ...r.counterpart, link: accountId });
+    // Remember confirmed shops and payees, so next month is mostly pre-filled.
     const learned = new Map<string, Rule>();
     for (const r of included) {
-      if (r.confidence === 'rule' && !r.changed) continue;
+      if ((r.confidence === 'rule' || r.confidence === 'transfer') && !r.changed) continue;
       const match = merchantKey(r.description);
       if (match.length < 3) continue;
-      learned.set(match, { id: uid(), match, categoryId: r.categoryId, owner: r.owner === paidBy ? undefined : r.owner, kind: r.kind });
+      const otherParty = r.kind === 'transfer' ? (r.paidBy === stmtOwner ? r.owner : r.paidBy) : r.owner;
+      learned.set(match, { id: uid(), match, categoryId: r.categoryId, owner: otherParty === stmtOwner ? undefined : otherParty, kind: r.kind });
     }
     addTxns(txns);
     if (learned.size) addRules([...learned.values()]);
-    setSaved(txns.length);
+    setSaved({ n: txns.length, transfers: txns.filter((t) => t.kind === 'transfer').length });
     setStep(3);
   };
 
   const reset = () => { setStep(0); setFile(null); setGrid([]); setRows([]); setSaved(null); setMap(null); };
-  const member = settings.members.find((m) => m.id === paidBy);
 
   if (!canWrite)
     return (
@@ -162,9 +163,14 @@ export default function Import() {
       </>
     );
 
+  const counts = {
+    transfers: rows.filter((r) => r.include && r.kind === 'transfer').length,
+    pairs: rows.filter((r) => r.counterpart).length,
+  };
+
   return (
     <>
-      <PageHead title="Import a statement" sub="Upload a month of bank statement. Every line gets a suggested category; you confirm or change each one before anything is saved." />
+      <PageHead title="Import a statement" sub="Upload one account’s statement for a month. Every line gets a suggestion; transfers between accounts and family members are recognised so they aren’t counted as income or spending." />
 
       <ol className="mb-5 flex gap-2 overflow-x-auto text-sm" aria-label="Progress">
         {STEPS.map((s, i) => (
@@ -180,17 +186,28 @@ export default function Import() {
           {step === 0 && (
             <Panel>
               <div className="mb-5">
-                <span className="label">Whose account is this statement from?</span>
-                <div className="flex flex-wrap gap-2">
-                  {settings.members.map((m) => (
-                    <button key={m.id} onClick={() => setPaidBy(m.id)} className={clsx('chip !h-10 !px-4 text-[14px]', paidBy === m.id && '!bg-pine !text-on-pine')}>
-                      <span className="dot" style={{ background: seriesVar(m.slot) }} /> {m.name}
+                <span className="label">Which account is this statement from?</span>
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {accounts.map((a) => (
+                    <button key={a.id} onClick={() => setAccountId(a.id)} className={clsx('flex items-center gap-3 rounded-xl border p-3 text-left transition-colors', accountId === a.id ? 'border-pine bg-pine text-on-pine' : 'border-line hover:bg-surface-2')}>
+                      <span className={clsx('grid h-9 w-9 flex-none place-items-center rounded-lg', accountId === a.id ? 'bg-white/15' : 'bg-surface-2 text-ink-2')}><AccountIcon a={a} /></span>
+                      <span className="min-w-0">
+                        <span className="block truncate text-sm font-semibold">{a.name}</span>
+                        <span className={clsx('block truncate text-xs', accountId === a.id ? 'opacity-75' : 'text-ink-2')}>{KIND[a.kind].name} · <OwnerTag owner={a.owner} /></span>
+                      </span>
                     </button>
                   ))}
+                  {canManage && (
+                    <button onClick={() => setAddingAccount(true)} className="flex items-center gap-3 rounded-xl border border-dashed border-line p-3 text-left text-sm font-semibold text-ink-2 hover:bg-surface-2">
+                      <span className="grid h-9 w-9 place-items-center rounded-lg bg-surface-2"><Plus size={16} /></span> Add an account
+                    </button>
+                  )}
                 </div>
-                <p className="mt-2 text-xs text-ink-2">This sets “paid by” on every line, which is what fair share uses to see who put in what.</p>
+                <p className="mt-2 text-xs text-ink-2">
+                  Add each account and card you use (Family page → Bank accounts) with words that identify it on statements. Then money moved between them is recognised as a transfer, not income.
+                </p>
               </div>
-              <DropZone busy={busy} onFile={onFile} />
+              <DropZone busy={busy} onFile={onFile} disabled={!account} />
               {error && <p className="mt-3 rounded-xl bg-bad-soft px-3 py-2 text-sm text-bad">{error}</p>}
               <p className="mt-4 text-xs text-ink-2">
                 CSV and Excel exports work best: most banks offer them under “Download statement” or “Export transactions”. PDF works for text-based statements; scanned PDFs can’t be read. Files are read on this device only.
@@ -199,7 +216,7 @@ export default function Import() {
           )}
 
           {step === 1 && map && (
-            <Panel title="Check the columns" sub={`${file?.name} · we found ${parsed.length} transactions. Fix anything that looks wrong below.`}>
+            <Panel title="Check the columns" sub={`${file?.name} · ${account?.name} · we found ${parsed.length} transactions. Fix anything that looks wrong below.`}>
               <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
                 {(['date', 'description', 'amount', 'debit', 'credit'] as const).map((k) => (
                   <div key={k}>
@@ -244,13 +261,15 @@ export default function Import() {
             </Panel>
           )}
 
-          {step === 2 && (
+          {step === 2 && account && (
             <div className="grid gap-4">
               <div className="panel sticky top-[62px] z-20 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <div className="text-sm font-semibold">{reviewedCount} of {rows.length} checked</div>
-                    <div className="text-xs text-ink-2">{included.length} will be saved · {rows.filter((r) => r.dup).length} look like duplicates · paid by {member?.name}</div>
+                    <div className="text-xs text-ink-2">
+                      {included.length} will be saved · {counts.transfers} transfers · {counts.pairs ? `${counts.pairs} already recorded from another statement · ` : ''}{rows.filter((r) => r.dup).length} duplicates · {account.name}
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Seg value={view} onChange={setView} options={[{ value: 'cards', label: <span className="flex items-center gap-1"><Keyboard size={14} /> One by one</span> }, { value: 'list', label: <span className="flex items-center gap-1"><List size={14} /> List</span> }]} />
@@ -270,32 +289,40 @@ export default function Import() {
                   index={cursor}
                   total={rows.length}
                   fmt={fmt}
-                  onCat={(id) => setCat(rows[cursor], id)}
-                  onPatch={(p) => patch(rows[cursor].key, { ...p, changed: true })}
+                  account={account}
+                  onPatch={(p) => patch(rows[cursor].key, p)}
                   onKeep={() => decide(true)}
                   onSkip={() => decide(false)}
                   onBack={() => setCursor((c) => Math.max(0, c - 1))}
                   done={pending === 0}
                 />
               ) : (
-                <Panel className="!p-0 overflow-hidden" title={undefined}>
+                <Panel className="!p-0 overflow-hidden">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line p-3">
-                    <span className="text-sm text-ink-2">Change anything that’s wrong, then tick each line. Lines with a <Sparkles size={12} className="inline" /> came from your own earlier choices.</span>
+                    <span className="text-sm text-ink-2">Change anything that’s wrong, then tick each line. <Sparkles size={12} className="inline text-brass" /> = from your earlier choices, <ArrowLeftRight size={12} className="inline" /> = recognised transfer.</span>
                     <button className="btn btn-ghost btn-sm" onClick={() => setRows((rs) => rs.map((r) => ({ ...r, reviewed: true })))}><CheckCheck size={14} /> Mark all as checked</button>
                   </div>
                   <ul>
                     {rows.map((r) => (
-                      <li key={r.key} className={clsx('grid gap-2 border-b border-line/70 p-3 sm:grid-cols-[28px_1fr_200px_150px_110px] sm:items-center', !r.include && 'opacity-50')}>
-                        <input type="checkbox" aria-label="Checked" className="h-5 w-5 accent-[var(--pine)]" checked={r.reviewed} onChange={(e) => patch(r.key, { reviewed: e.target.checked })} />
+                      <li key={r.key} className={clsx('grid gap-2 border-b border-line/70 p-3 lg:grid-cols-[28px_minmax(0,1fr)_minmax(0,1.5fr)_110px] lg:items-start', !r.include && 'opacity-50')}>
+                        <input type="checkbox" aria-label="Checked" className="mt-1 h-5 w-5 accent-[var(--pine)]" checked={r.reviewed} onChange={(e) => setRows((rs) => rs.map((x) => (x.key === r.key ? { ...x, reviewed: e.target.checked } : x)))} />
                         <div className="min-w-0">
-                          <div className="flex items-center gap-2 truncate font-medium">{r.confidence === 'rule' && <Sparkles size={13} className="flex-none text-brass" />}{r.description}</div>
-                          <div className="text-xs text-ink-2">{format(parseISO(r.date), 'd MMM')} {r.dup && <span className="ml-1 rounded bg-brass-soft px-1.5 text-[11px] text-ink">possible duplicate</span>}</div>
+                          <div className="flex items-center gap-2 truncate font-medium">
+                            {r.confidence === 'rule' && <Sparkles size={13} className="flex-none text-brass" />}
+                            {r.confidence === 'transfer' && <ArrowLeftRight size={13} className="flex-none text-pine" />}
+                            {r.description}
+                          </div>
+                          <div className="text-xs text-ink-2">
+                            {format(parseISO(r.date), 'd MMM')}
+                            {r.dup && <span className="ml-1.5 rounded bg-brass-soft px-1.5 text-[11px] text-ink">possible duplicate</span>}
+                            {r.counterpart && <span className="ml-1.5 rounded bg-brass-soft px-1.5 text-[11px] text-ink">already recorded from another statement</span>}
+                            {r.confidence === 'guess' && !r.counterpart && !r.dup && <span className="ml-1.5 rounded bg-brass-soft px-1.5 text-[11px] text-warn">please check</span>}
+                          </div>
                         </div>
-                        <CategorySelect value={r.categoryId} onChange={(id) => setCat(r, id)} className="!h-9 text-sm" />
-                        <OwnerSelect value={r.owner} onChange={(v) => patch(r.key, { owner: v, changed: true })} />
-                        <div className="flex items-center justify-between gap-2 sm:justify-end">
-                          <span className={clsx('num font-semibold', r.signed > 0 && 'text-good')}>{r.signed > 0 ? '+' : '−'}{fmt(Math.abs(r.signed))}</span>
-                          <button className="btn btn-ghost btn-icon btn-sm" aria-label={r.include ? 'Leave out' : 'Include'} title={r.include ? 'Leave this line out' : 'Include this line'} onClick={() => patch(r.key, { include: !r.include, reviewed: true })}>
+                        <LineEditor row={r} account={account} compact onPatch={(p) => patch(r.key, p)} />
+                        <div className="flex items-center justify-between gap-2 lg:justify-end">
+                          <span className={clsx('num font-semibold', r.signed > 0 && r.kind === 'income' && 'text-good', r.kind === 'transfer' && 'text-ink-2')}>{r.signed > 0 ? '+' : '−'}{fmt(Math.abs(r.signed))}</span>
+                          <button className="btn btn-ghost btn-icon btn-sm" aria-label={r.include ? 'Leave out' : 'Include'} title={r.include ? 'Leave this line out' : 'Include this line'} onClick={() => setRows((rs) => rs.map((x) => (x.key === r.key ? { ...x, include: !x.include, reviewed: true } : x)))}>
                             {r.include ? <X size={14} /> : <RotateCcw size={14} />}
                           </button>
                         </div>
@@ -307,16 +334,18 @@ export default function Import() {
             </div>
           )}
 
-          {step === 3 && (
+          {step === 3 && saved && (
             <Panel>
               <div className="flex flex-col items-center py-8 text-center">
                 <motion.div initial={{ scale: 0.4, rotate: -20 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: 'spring', bounce: 0.5 }} className="mb-4 grid h-16 w-16 place-items-center rounded-full bg-good-soft text-good">
                   <Check size={30} strokeWidth={3} />
                 </motion.div>
-                <h2 className="text-2xl font-semibold">Saved {saved} transactions</h2>
-                <p className="mt-1 max-w-sm text-sm text-ink-2">Your choices were remembered, so next month’s statement from the same shops will be categorised for you.</p>
+                <h2 className="text-2xl font-semibold">Saved {saved.n} transactions</h2>
+                <p className="mt-1 max-w-sm text-sm text-ink-2">
+                  {saved.transfers ? `${saved.transfers} of them are transfers, which don’t count as income or spending. ` : ''}Your choices were remembered for next month’s statement.
+                </p>
                 <div className="mt-5 flex gap-2">
-                  <button className="btn btn-ghost" onClick={reset}>Import another</button>
+                  <button className="btn btn-ghost" onClick={reset}>Import another account</button>
                   <button className="btn btn-primary" onClick={() => nav('/')}>See the overview</button>
                 </div>
               </div>
@@ -324,21 +353,132 @@ export default function Import() {
           )}
         </motion.div>
       </AnimatePresence>
+
+      <Sheet open={addingAccount} onClose={() => setAddingAccount(false)} title="Add an account">
+        <AccountForm onDone={(a) => { setAddingAccount(false); if (a) setAccountId(a.id); }} />
+      </Sheet>
     </>
   );
 }
 
-function DropZone({ onFile, busy }: { onFile: (f: File) => void; busy: boolean }) {
+/* ------------------------------------------------------------------ line editor */
+
+/** Who a transfer line is with, from this statement's point of view. */
+type Party = 'own' | 'joint' | string;
+
+function partyOf(r: Row, me: string): Party {
+  if (r.categoryId === TRANSFER.own) return r.paidBy === 'shared' || r.owner === 'shared' ? (me === 'shared' ? 'own' : 'joint') : 'own';
+  if (r.categoryId === TRANSFER.pool) return me === 'shared' ? r.paidBy : 'joint';
+  return r.paidBy === me ? r.owner : r.paidBy;
+}
+
+function transferWith(party: Party, signed: number, me: string): Partial<Row> {
+  const incoming = signed > 0;
+  const t = (categoryId: string, paidBy: string, owner: string) => ({ categoryId, kind: 'transfer' as const, paidBy, owner, goalId: undefined });
+  if (party === 'own') return t(TRANSFER.own, me, me);
+  if (party === 'joint') return incoming ? t(TRANSFER.own, 'shared', me) : t(TRANSFER.pool, me, 'shared');
+  if (me === 'shared') return incoming ? t(TRANSFER.pool, party, 'shared') : t(TRANSFER.own, 'shared', party);
+  return incoming ? t(TRANSFER.family, party, me) : t(TRANSFER.family, me, party);
+}
+
+function retype(r: Row, type: LineType, me: string, cats: Category[]): Partial<Row> {
+  const cat = (id: string) => cats.find((c) => c.id === id);
+  if (type === 'transfer') return transferWith('own', r.signed, me);
+  if (type === 'income') return { kind: 'income', categoryId: cat(r.categoryId)?.division === 'income' ? r.categoryId : 'other-income', paidBy: me, owner: me, goalId: undefined };
+  if (type === 'saving') return { kind: 'saving', categoryId: 'saving', paidBy: me, owner: me };
+  const keep = cat(r.categoryId);
+  const id = keep && r.kind === 'expense' ? keep.id : 'other';
+  return { kind: 'expense', categoryId: id, paidBy: me, owner: me, goalId: undefined };
+}
+
+function describe(r: Row, members: Member[], fmt: (v: number) => string): string {
+  const name = (id: string) => (id === 'shared' ? 'the joint account' : members.find((m) => m.id === id)?.name ?? 'someone');
+  const amt = fmt(Math.abs(r.signed));
+  if (r.categoryId === TRANSFER.family) return `${name(r.paidBy)} gave ${name(r.owner)} ${amt}. Not income or spending; fair share counts it as ${name(r.paidBy)} paying ${name(r.owner)}.`;
+  if (r.categoryId === TRANSFER.pool) return `${name(r.paidBy)} put ${amt} into the joint account. Spending from it is credited to whoever funded it.`;
+  if (r.categoryId === TRANSFER.own) return 'Money moved between your own accounts. Not counted as income or spending.';
+  if (r.kind === 'saving') return 'Counted as saving, not spending.';
+  if (r.kind === 'income') return 'Counted as income.';
+  return r.owner === 'shared' ? 'Shared spending, split by your agreed percentages.' : `Spending for ${name(r.owner)}.`;
+}
+
+function LineEditor({ row, account, compact, onPatch }: { row: Row; account: BankAccount; compact?: boolean; onPatch: (p: Partial<Row>) => void }) {
+  const { settings } = useStore();
+  const fmt = useMoney();
+  const me = account.owner;
+  const type = typeOf(row);
+  const parties = [
+    { id: 'own', label: me === 'shared' ? 'another joint account' : 'my other account or card' },
+    ...(me !== 'shared' ? [{ id: 'joint', label: 'the joint account' }] : []),
+    ...settings.members.filter((m) => m.id !== me).map((m) => ({ id: m.id, label: m.name })),
+  ];
+  const setType = (t: LineType) => {
+    const p = retype(row, t, me, settings.categories);
+    if (t === 'transfer') {
+      // Prefer a family member if the line already names one
+      const named = settings.members.find((m) => m.id !== me && new RegExp(`\\b${m.name.split(/\s+/)[0]}\\b`, 'i').test(row.description));
+      Object.assign(p, transferWith(named ? named.id : 'own', row.signed, me));
+    }
+    onPatch(p);
+  };
+  const setCat = (id: string) => {
+    const c = settings.categories.find((x) => x.id === id)!;
+    const kind = kindFor(c, row.signed);
+    onPatch({ categoryId: id, kind, owner: c.division === 'home' || c.division === 'auto' ? 'shared' : c.division === 'income' ? me : row.owner, goalId: kind === 'saving' ? row.goalId : undefined });
+  };
+
+  return (
+    <div className="grid min-w-0 gap-2">
+      <div className="scroll-x">
+        <Seg size="sm" value={type} onChange={setType} options={[{ value: 'spend', label: 'Spending' }, { value: 'income', label: 'Income' }, { value: 'saving', label: 'Saving' }, { value: 'transfer', label: 'Transfer' }]} />
+      </div>
+      {type === 'transfer' ? (
+        <div>
+          {!compact && <span className="label">{row.signed > 0 ? 'Where did it come from?' : 'Where did it go?'}</span>}
+          <select className={clsx('field', compact && '!h-9 text-sm')} value={partyOf(row, me)} onChange={(e) => onPatch(transferWith(e.target.value, row.signed, me))} aria-label="Transfer with">
+            {parties.map((p) => <option key={p.id} value={p.id}>{row.signed > 0 ? 'From ' : 'To '}{p.label}</option>)}
+          </select>
+        </div>
+      ) : (
+        <div className={clsx('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-1')}>
+          <div>
+            {!compact && <span className="label">Category</span>}
+            <CategorySelect value={row.categoryId} onChange={setCat} className={compact ? '!h-9 text-sm' : ''} />
+          </div>
+          {type === 'saving' ? (
+            <div>
+              {!compact && <span className="label">Savings goal</span>}
+              <GoalSelect value={row.goalId} owner={row.owner} onChange={(v) => onPatch({ goalId: v })} />
+            </div>
+          ) : type === 'spend' ? (
+            <div>
+              {!compact && <span className="label">Belongs to</span>}
+              <OwnerSelect value={row.owner} onChange={(v) => onPatch({ owner: v })} />
+            </div>
+          ) : null}
+        </div>
+      )}
+      <p className="flex items-start gap-1.5 text-xs text-ink-2">
+        {type === 'transfer' && <span className="mt-px">{TRANSFER_INFO[row.categoryId]?.emoji}</span>}
+        {describe(row, settings.members, fmt)}
+      </p>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ pieces */
+
+function DropZone({ onFile, busy, disabled }: { onFile: (f: File) => void; busy: boolean; disabled?: boolean }) {
   const [over, setOver] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   return (
     <motion.div
       onDragOver={(e) => { e.preventDefault(); setOver(true); }}
       onDragLeave={() => setOver(false)}
-      onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f) onFile(f); }}
-      onClick={() => input.current?.click()}
+      onDrop={(e) => { e.preventDefault(); setOver(false); const f = e.dataTransfer.files[0]; if (f && !disabled) onFile(f); }}
+      onClick={() => !disabled && input.current?.click()}
       animate={{ scale: over ? 1.01 : 1 }}
-      className={clsx('flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors', over ? 'border-brass bg-brass-soft' : 'border-line hover:bg-surface-2/60')}
+      className={clsx('flex cursor-pointer flex-col items-center rounded-2xl border-2 border-dashed px-6 py-12 text-center transition-colors', over ? 'border-brass bg-brass-soft' : 'border-line hover:bg-surface-2/60', disabled && 'pointer-events-none opacity-50')}
       role="button"
       tabIndex={0}
       onKeyDown={(e) => e.key === 'Enter' && input.current?.click()}
@@ -346,24 +486,27 @@ function DropZone({ onFile, busy }: { onFile: (f: File) => void; busy: boolean }
       <div className="mb-3 grid h-14 w-14 place-items-center rounded-2xl bg-pine text-on-pine">
         {busy ? <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}><Upload size={24} /></motion.div> : <FileSpreadsheet size={24} />}
       </div>
-      <div className="font-semibold">{busy ? 'Reading your statement…' : 'Drop a statement here, or tap to choose'}</div>
+      <div className="font-semibold">{busy ? 'Reading your statement…' : disabled ? 'Choose the account first' : 'Drop a statement here, or tap to choose'}</div>
       <div className="mt-1 text-sm text-ink-2">CSV, XLSX or PDF</div>
       <input ref={input} type="file" hidden accept=".csv,.txt,.xlsx,.xls,.pdf" onChange={(e) => e.target.files?.[0] && onFile(e.target.files[0])} />
     </motion.div>
   );
 }
 
-function ReviewCard({ row, index, total, fmt, onCat, onPatch, onKeep, onSkip, onBack, done }: {
-  row?: Row; index: number; total: number; fmt: (v: number) => string; done: boolean;
-  onCat: (id: string) => void; onPatch: (p: Partial<Row>) => void; onKeep: () => void; onSkip: () => void; onBack: () => void;
+function ReviewCard({ row, index, total, fmt, account, onPatch, onKeep, onSkip, onBack, done }: {
+  row?: Row; index: number; total: number; fmt: (v: number) => string; done: boolean; account: BankAccount;
+  onPatch: (p: Partial<Row>) => void; onKeep: () => void; onSkip: () => void; onBack: () => void;
 }) {
   if (!row) return null;
-  const why = row.confidence === 'rule' ? 'Matched one of your earlier choices' : row.confidence === 'keyword' ? 'Guessed from the shop name' : 'No match — please pick a category';
+  const why =
+    row.counterpart ? 'Already recorded from another statement'
+    : row.confidence === 'transfer' ? `Recognised: ${row.reason}`
+    : row.confidence === 'rule' ? 'Matched one of your earlier choices'
+    : row.confidence === 'keyword' ? 'Guessed from the shop name'
+    : row.reason ?? 'No match. Please check this one.';
   return (
     <div className="mx-auto w-full max-w-xl">
-      {done && (
-        <p className="mb-3 rounded-xl bg-good-soft px-3 py-2 text-center text-sm text-good">All lines checked. Press “Save” above, or keep browsing to change anything.</p>
-      )}
+      {done && <p className="mb-3 rounded-xl bg-good-soft px-3 py-2 text-center text-sm text-good">All lines checked. Press “Save” above, or keep browsing to change anything.</p>}
       <AnimatePresence mode="popLayout" initial={false}>
         <motion.div
           key={row.key}
@@ -382,38 +525,22 @@ function ReviewCard({ row, index, total, fmt, onCat, onPatch, onKeep, onSkip, on
             <span>{format(parseISO(row.date), 'EEE d MMM yyyy')}</span>
           </div>
           <div className="mt-3 text-lg font-semibold leading-snug">{row.description}</div>
-          <div className={clsx('num mt-1 text-4xl font-semibold', row.signed > 0 && 'text-good')}>{row.signed > 0 ? '+' : '−'}{fmt(Math.abs(row.signed))}</div>
+          <div className={clsx('num mt-1 text-4xl font-semibold', row.signed > 0 && row.kind === 'income' && 'text-good', row.kind === 'transfer' && 'text-ink-2')}>{row.signed > 0 ? '+' : '−'}{fmt(Math.abs(row.signed))}</div>
           {row.dup && <p className="mt-2 rounded-lg bg-brass-soft px-2.5 py-1.5 text-xs">This looks like a transaction you’ve already saved. It’s left out unless you keep it.</p>}
-          <p className={clsx('mt-3 flex items-center gap-1.5 text-xs', row.confidence === 'guess' ? 'text-warn' : 'text-ink-2')}>
-            <Sparkles size={13} /> {why}
+          {row.counterpart && (
+            <p className="mt-2 flex gap-1.5 rounded-lg bg-brass-soft px-2.5 py-1.5 text-xs">
+              <Link2 size={13} className="mt-px flex-none" />
+              This is the other side of “{row.counterpart.description}” ({format(parseISO(row.counterpart.date), 'd MMM')}), already saved from another statement. It’s left out so the money isn’t counted twice.
+            </p>
+          )}
+          <p className={clsx('mt-3 flex items-center gap-1.5 text-xs', row.confidence === 'guess' && !row.counterpart ? 'text-warn' : 'text-ink-2')}>
+            {row.confidence === 'transfer' ? <ArrowLeftRight size={13} /> : <Sparkles size={13} />} {why}
           </p>
-          <div className="mt-3 grid gap-3">
-            <div>
-              <span className="label">Category</span>
-              <CategorySelect value={row.categoryId} onChange={onCat} />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <span className="label">Belongs to</span>
-                <OwnerSelect value={row.owner} onChange={(v) => onPatch({ owner: v })} />
-              </div>
-              {row.kind === 'saving' ? (
-                <div>
-                  <span className="label">Savings goal</span>
-                  <GoalSelect value={row.goalId} owner={row.owner} onChange={(v) => onPatch({ goalId: v })} />
-                </div>
-              ) : (
-                <div>
-                  <span className="label">Direction</span>
-                  <button className="btn btn-ghost w-full" onClick={() => onPatch({ signed: -row.signed })}>{row.signed > 0 ? 'Money in' : 'Money out'} ⇄</button>
-                </div>
-              )}
-            </div>
-          </div>
+          <div className="mt-3"><LineEditor row={row} account={account} onPatch={onPatch} /></div>
           <div className="mt-5 grid grid-cols-[auto_1fr_1fr] gap-2">
             <button className="btn btn-ghost btn-icon" onClick={onBack} disabled={index === 0} aria-label="Previous line"><ArrowLeft size={16} /></button>
             <button className="btn btn-ghost" onClick={onSkip}><X size={16} /> Leave out</button>
-            <button className="btn btn-primary" onClick={onKeep}><Check size={16} /> Looks right</button>
+            <button className="btn btn-primary" onClick={onKeep}><Check size={16} /> {row.counterpart && !row.include ? 'Keep anyway' : 'Looks right'}</button>
           </div>
           <p className="mt-3 hidden text-center text-xs text-ink-3 sm:block">Enter = looks right · X = leave out · ← → move</p>
           <p className="mt-3 text-center text-xs text-ink-3 sm:hidden">Swipe right to keep, left to leave out</p>

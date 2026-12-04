@@ -21,6 +21,21 @@ Everyone has their own account: a **name and a 4–6 digit PIN**. One person cre
 - **Family page:** people and roles, PIN changes and resets, family settings, the invite link, and a "who can do what" table.
 - The family must always keep at least one admin.
 
+## Multiple accounts and transfers
+
+List every account and card on the **Family page → Bank accounts**: whose it is (a person, or *Joint* for a shared account), its type, and words that identify it on other statements (bank name, nickname, last digits). Then import **one statement per account**.
+
+| On the statement | Hearth records it as | Counts as income/spending? |
+|---|---|---|
+| Moving money between your own accounts (e.g. AIB → Revolut) | Transfer between own accounts | No |
+| Paying off your own credit card | Transfer between own accounts (the card statement has the real spending) | No |
+| Moving money into your savings account | Saving (toward the account's goal) | Saving |
+| Sending money to a family member (e.g. "To ANNA THOMAS") | Family transfer | No. In fair share it counts as the giver paying the receiver, so if Anna spends it on shared costs, the giver gets the credit. |
+| Paying into the joint account | Contribution to the shared pool | No. Spending *from* the joint account is credited to whoever funded it that month, in proportion to what each paid in. |
+
+- **No double counting:** when you import the other side of a transfer (your Revolut statement, or your partner's statement showing "From FREDY"), Hearth matches it to the line already saved (same amount, within 4 days) and leaves it out by default.
+- **You stay in charge:** every line has a type picker (Spending, Income, Saving, Transfer) with a plain explanation of how it will be counted. Lines Hearth isn't sure about are marked *please check*.
+
 ## What it does
 
 | Page | What you get |
@@ -50,7 +65,7 @@ Everyone has their own account: a **name and a 4–6 digit PIN**. One person cre
 5. In Hearth, signed in as the admin: **Settings → Google Sheet** → paste the URL and the family key → **Connect**. Your family and everything on this device are copied into the sheet.
 6. **Copy invite link** (Settings or Family page) and send it privately to each family member. They open it on their phone or laptop, tap their name and enter their PIN.
 
-The sheet gets tabs for **Accounts**, Transactions, Budgets, Goals, Rules and Settings. Changes save in the background (queued and retried when offline), and opening the app pulls the latest data.
+The sheet gets tabs for **Accounts** (people), Transactions, Budgets, Goals, Rules and Settings. Changes save in the background (queued and retried when offline), and opening the app pulls the latest data.
 
 **How it's protected**
 - The family key only lets a device reach the sheet. Every read and write also needs a session, and only a correct PIN gives one.

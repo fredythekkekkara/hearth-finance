@@ -29,7 +29,7 @@
 
 var TABLES = {
   Accounts: ['id', 'name', 'role', 'canManage', 'share', 'slot', 'pinHash', 'salt', 'createdAt'],
-  Transactions: ['id', 'date', 'description', 'amount', 'kind', 'categoryId', 'paidBy', 'owner', 'goalId', 'notes', 'source', 'batch', 'createdAt'],
+  Transactions: ['id', 'date', 'description', 'amount', 'kind', 'categoryId', 'paidBy', 'owner', 'goalId', 'notes', 'source', 'batch', 'createdAt', 'account', 'link'],
   Budgets: ['id', 'categoryId', 'owner', 'amount'],
   Goals: ['id', 'name', 'owner', 'target', 'startAmount', 'deadline', 'emoji'],
   Rules: ['id', 'match', 'categoryId', 'owner', 'kind'],
@@ -85,6 +85,9 @@ function sheet_(ss, name) {
     sh.appendRow(TABLES[name]);
     sh.setFrozenRows(1);
     sh.getRange(1, 1, 1, TABLES[name].length).setFontWeight('bold');
+  } else if (TABLES[name] && sh.getLastColumn() < TABLES[name].length) {
+    // Sheet made by an older version: add the new columns to the header (data stays in place).
+    sh.getRange(1, 1, 1, TABLES[name].length).setValues([TABLES[name]]).setFontWeight('bold');
   }
   return sh;
 }

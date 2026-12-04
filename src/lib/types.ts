@@ -50,6 +50,10 @@ export interface Txn {
   notes?: string;
   source?: 'manual' | 'import' | 'demo';
   batch?: string;
+  /** Bank account the line came from (BankAccount.id). */
+  account?: string;
+  /** For a transfer whose other side appeared on a second statement: that line was left out as a duplicate. */
+  link?: string;
   createdAt: string;
 }
 
@@ -86,6 +90,8 @@ export interface Settings {
   categories: Category[];
   monthStartDay: number;
   onboarded: boolean;
+  /** Everyone's bank accounts, so transfers between them can be recognised. */
+  accounts?: BankAccount[];
 }
 
 export interface Connection {
@@ -107,3 +113,32 @@ export const DIVISIONS: { id: Division; name: string; slot: number; blurb: strin
   { id: 'savings', name: 'Savings', slot: 5, blurb: 'Money moved to goals' },
   { id: 'income', name: 'Income', slot: 6, blurb: 'Salary and other money in' },
 ];
+
+export type AccountKind = 'current' | 'savings' | 'card' | 'cash';
+
+export interface BankAccount {
+  id: string;
+  name: string;
+  /** A person, or 'shared' for a joint account. */
+  owner: Owner;
+  kind: AccountKind;
+  /** Comma-separated words that show up on statements when money moves to or from this account (bank name, last digits, nickname). */
+  hints: string;
+  /** Savings accounts: money moved in counts toward this goal. */
+  goalId?: string;
+}
+
+/**
+ * Transfers are neither income nor spending. Their categoryId says what kind:
+ *  own-transfer  – between accounts of the same person (or paying off your own credit card)
+ *  settle-up     – a family transfer: paidBy gave money to owner (counts in fair share)
+ *  pool-deposit  – paidBy put money into a joint account (funds the shared pool)
+ */
+export const TRANSFER = { own: 'own-transfer', family: 'settle-up', pool: 'pool-deposit' } as const;
+export type TransferType = keyof typeof TRANSFER;
+export const TRANSFER_INFO: Record<string, { name: string; emoji: string; effect: string }> = {
+  'own-transfer': { name: 'Between own accounts', emoji: '⇄', effect: 'Not income and not spending. The spending shows up on the statement of the account it went to.' },
+  'settle-up': { name: 'Family transfer', emoji: '🤝', effect: 'Money given to a family member. Counts in fair share as the giver paying the receiver.' },
+  'pool-deposit': { name: 'Into the joint account', emoji: '🏦', effect: 'Funds the shared pool. Spending from the joint account is credited to whoever put the money in.' },
+};
+export const isTransferCat = (id: string) => id in TRANSFER_INFO;

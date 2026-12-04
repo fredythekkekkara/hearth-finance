@@ -1,6 +1,7 @@
 import { motion, useReducedMotion } from 'motion/react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Category, Member, Txn } from '../lib/types';
+import { attributePool } from '../lib/finance';
 import { seriesVar } from '../lib/palette';
 import { useMoney } from './ui';
 
@@ -35,7 +36,7 @@ export function MoneyFlow({ txns, members, cats }: { txns: Txn[]; members: Membe
       else L.push({ from, to, value: v });
     };
     const incomeBy: Record<string, number> = {};
-    for (const t of txns) {
+    for (const t of attributePool(txns, members)) {
       if (t.kind === 'income') incomeBy[t.paidBy] = (incomeBy[t.paidBy] ?? 0) + t.amount;
       if (t.kind !== 'expense' && t.kind !== 'saving') continue;
       const d = catDiv.get(t.categoryId);

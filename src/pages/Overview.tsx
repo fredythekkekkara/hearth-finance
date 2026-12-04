@@ -16,7 +16,7 @@ export default function Overview() {
   const fmt = useMoney();
   const { members, categories } = settings;
 
-  const scoped = useMemo(() => lensFilter(transactions, lens), [transactions, lens]);
+  const scoped = useMemo(() => lensFilter(transactions, lens, settings.members), [transactions, lens]);
   const monthTx = useMemo(() => inMonth(scoped, month), [scoped, month]);
   const s = useMemo(() => summarise(monthTx, categories), [monthTx, categories]);
   const prev = useMemo(() => summarise(inMonth(scoped, shiftMonth(month, -1)), categories), [scoped, month, categories]);

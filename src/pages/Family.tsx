@@ -3,6 +3,7 @@ import { ArrowRight, Check, Copy, KeyRound, LogOut, Pencil, ShieldCheck, Smartph
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Avatar } from '../components/Avatar';
+import { AccountsPanel } from '../components/Accounts';
 import { PageHead } from '../components/Layout';
 import { NewPinFields, pinOk } from '../components/PinPad';
 import { Panel, Sheet } from '../components/ui';
@@ -94,6 +95,8 @@ export default function Family() {
               ))}
             </ul>
           </Panel>
+
+          <AccountsPanel />
 
           <Panel title="Who can do what">
             <div className="overflow-x-auto">

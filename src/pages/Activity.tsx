@@ -7,7 +7,7 @@ import { LensSwitch, PageHead, ReadOnlyNote } from '../components/Layout';
 import { TxnForm } from '../components/TxnForm';
 import { Empty, OwnerTag, Panel, Seg, Sheet, useMoney } from '../components/ui';
 import { inMonth, lensFilter } from '../lib/finance';
-import { DIVISIONS, type Division, type Txn } from '../lib/types';
+import { DIVISIONS, TRANSFER, TRANSFER_INFO, type Division, type Member, type Txn } from '../lib/types';
 import { groupBy, sum } from '../lib/util';
 import { usePerms, useStore } from '../store/store';
 
@@ -82,18 +82,18 @@ export default function Activity() {
                       onClick={() => canWrite && setEdit(t)}
                       className="flex w-full items-center gap-3 border-b border-line/60 px-4 py-3 text-left last:border-0 hover:bg-surface-2/60"
                     >
-                      <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-surface-2 text-lg">{c?.emoji ?? (t.categoryId === 'settle-up' ? '🤝' : '•')}</span>
+                      <span className="grid h-10 w-10 flex-none place-items-center rounded-xl bg-surface-2 text-lg">{c?.emoji ?? TRANSFER_INFO[t.categoryId]?.emoji ?? '•'}</span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{t.description}</span>
                         <span className="flex flex-wrap items-center gap-x-2 text-xs text-ink-2">
-                          <span>{c?.name ?? (t.categoryId === 'settle-up' ? `to ${settings.members.find((m) => m.id === t.owner)?.name}` : '')}</span>
+                          <span>{c?.name ?? transferLabel(t, settings.members)}</span>
                           <span className="text-ink-3">{dv?.name}</span>
-                          {t.categoryId !== 'settle-up' && <OwnerTag owner={t.owner} />}
-                          {t.owner === 'shared' && <span className="text-ink-3">paid by {settings.members.find((m) => m.id === t.paidBy)?.name}</span>}
+                          {t.kind !== 'transfer' && <OwnerTag owner={t.owner} />}
+                          {t.owner === 'shared' && t.kind !== 'transfer' && <span className="text-ink-3">paid by {t.paidBy === 'shared' ? 'joint account' : settings.members.find((m) => m.id === t.paidBy)?.name}</span>}
                         </span>
                       </span>
-                      <span className={`num whitespace-nowrap font-semibold ${t.kind === 'income' ? 'text-good' : ''}`}>
-                        {t.kind === 'income' ? '+' : t.kind === 'saving' ? '→ ' : '−'}{fmt(t.amount)}
+                      <span className={`num whitespace-nowrap font-semibold ${t.kind === 'income' ? 'text-good' : t.kind === 'transfer' ? 'text-ink-3' : ''}`}>
+                        {t.kind === 'income' ? '+' : t.kind === 'saving' ? '→ ' : t.kind === 'transfer' ? '⇄ ' : '−'}{fmt(t.amount)}
                       </span>
                     </motion.button>
                   );
@@ -112,4 +112,12 @@ export default function Activity() {
       </Sheet>
     </>
   );
+}
+
+function transferLabel(t: Txn, members: Member[]) {
+  const name = (id: string) => (id === 'shared' ? 'joint account' : members.find((m) => m.id === id)?.name ?? '?');
+  if (t.categoryId === TRANSFER.family) return `${name(t.paidBy)} → ${name(t.owner)}`;
+  if (t.categoryId === TRANSFER.pool) return `${name(t.paidBy)} → joint account`;
+  if (t.categoryId === TRANSFER.own) return t.paidBy === 'shared' ? `joint account → ${name(t.owner)}` : 'Between own accounts';
+  return '';
 }

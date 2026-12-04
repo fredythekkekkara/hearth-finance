@@ -1,7 +1,41 @@
-import type { Budget, Category, Division, Goal, Member, Owner, Txn } from './types';
+import { TRANSFER, type Budget, type Category, type Division, type Goal, type Member, type Owner, type Txn } from './types';
 import { daysInMonth, lastMonths, monthKey, sum, thisMonth } from './util';
 
 export const inMonth = (txns: Txn[], m: string) => txns.filter((t) => t.date.startsWith(m));
+
+/**
+ * Spending paid straight from a joint account (paidBy 'shared') is credited to the people who funded
+ * the account that month, in proportion to what each paid in. With no deposits that month, the agreed split is used.
+ * Returns a list where every payer is a person, so fair share, budgets and charts work unchanged.
+ */
+export function attributePool(txns: Txn[], members: Member[]): Txn[] {
+  if (!txns.some((t) => t.paidBy === 'shared')) return txns;
+  const byMonth = new Map<string, Record<string, number>>();
+  for (const t of txns) {
+    if (t.categoryId !== TRANSFER.pool || t.kind !== 'transfer') continue;
+    const m = t.date.slice(0, 7);
+    const rec = byMonth.get(m) ?? {};
+    rec[t.paidBy] = (rec[t.paidBy] ?? 0) + t.amount;
+    byMonth.set(m, rec);
+  }
+  const payers = members.filter((m) => m.role !== 'viewer' && m.share > 0);
+  const out: Txn[] = [];
+  for (const t of txns) {
+    if (t.paidBy !== 'shared' || t.kind === 'transfer') {
+      out.push(t);
+      continue;
+    }
+    const dep = byMonth.get(t.date.slice(0, 7));
+    const total = dep ? Object.values(dep).reduce((a, b) => a + b, 0) : 0;
+    const weights = total > 0 ? Object.entries(dep!).map(([id, v]) => [id, v / total] as const) : payers.map((m) => [m.id, m.share / 100] as const);
+    if (!weights.length) {
+      out.push(t);
+      continue;
+    }
+    for (const [id, w] of weights) if (w > 0) out.push({ ...t, id: `${t.id}~${id}`, paidBy: id, amount: t.amount * w });
+  }
+  return out;
+}
 
 export const isSpend = (t: Txn) => t.kind === 'expense';
 export const isSharedOutflow = (t: Txn) => t.owner === 'shared' && (t.kind === 'expense' || t.kind === 'saving');
@@ -35,8 +69,9 @@ export function summarise(txns: Txn[], cats: Category[]): MonthSummary {
 }
 
 /** Restrict to what a lens sees: everything, only the shared pool, or one person's world. */
-export function lensFilter(txns: Txn[], lens: 'all' | 'shared' | string) {
+export function lensFilter(txns: Txn[], lens: 'all' | 'shared' | string, members: Member[] = []) {
   if (lens === 'all') return txns;
+  if (lens !== 'shared' && members.length) txns = attributePool(txns, members);
   if (lens === 'shared') return txns.filter((t) => t.owner === 'shared');
   // A person's view: their income, their personal spending, and their contributions to the shared pool.
   return txns.filter((t) => t.owner === lens || (t.owner === 'shared' && t.paidBy === lens));
@@ -54,6 +89,7 @@ export const SETTLE = 'settle-up';
 export const isSettlement = (t: Txn) => t.kind === 'transfer' && t.categoryId === SETTLE;
 
 export function fairShare(txns: Txn[], members: Member[]) {
+  txns = attributePool(txns, members);
   const shared = txns.filter(isSharedOutflow);
   const settles = txns.filter(isSettlement);
   const total = sum(shared, (t) => t.amount);
@@ -98,6 +134,7 @@ export interface BudgetLine {
 }
 
 export function budgetLines(budgets: Budget[], txns: Txn[], cats: Category[], members: Member[]): BudgetLine[] {
+  txns = attributePool(txns, members);
   const catById = new Map(cats.map((c) => [c.id, c]));
   return budgets
     .filter((b) => catById.has(b.categoryId))
